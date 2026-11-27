@@ -820,6 +820,11 @@
     <script src="./renderer/toast.js"></script>
     <script src="./renderer/utils.js"></script>
     <script src="./lib/day-index.js"></script>
+    <!-- 记忆卡的「还剩多久」要在渲染层自己走，用同一份 describeGap / isCardDue，
+         不另写一套格式化；依赖顺序：date-utils → memory-types → sm2-scheduler。 -->
+    <script src="./lib/date-utils.js"></script>
+    <script src="./lib/memory-types.js"></script>
+    <script src="./lib/sm2-scheduler.js"></script>
     <script src="./renderer/notifications.js"></script>
     <script src="./renderer/state.js"></script>
     <script src="./renderer/themes.js"></script>

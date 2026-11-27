@@ -401,6 +401,38 @@ test('记忆卡模块：SM-2 调度与 .memory_card 落盘接线', () => {
   );
 });
 
+test('记忆卡到期文案自己走：分钟级步骤到点自动回队列，不必再点一下「记忆」', () => {
+  const index = pc('index.html');
+  const memory = pc('renderer/memory.js');
+
+  // 文案不另写一套：渲染层加载同一份 sm2 UMD（依赖顺序 date-utils → memory-types）
+  assert.match(
+    index,
+    /<script src="\.\/lib\/date-utils\.js"><\/script>\s*\n\s*<script src="\.\/lib\/memory-types\.js"><\/script>\s*\n\s*<script src="\.\/lib\/sm2-scheduler\.js"><\/script>/,
+    'index.html 要按依赖顺序加载调度器，才能共用 describeGap / isCardDue'
+  );
+  assert.match(memory, /function memoryGapText\(card, now = Date\.now\(\)\)/);
+  assert.match(
+    memory,
+    /scheduler\.isCardDue\(card, now\) \? "现在" : scheduler\.describeGap\(card\.dueAt, now\)/
+  );
+  // 两处文案（学习页 / 侧栏）都走同一个函数，不再直接拼 dueLabel
+  assert.match(memory, /memoryCardMeta\.textContent = memoryStudyMetaText\(card\);/);
+  assert.match(memory, /meta\.textContent = memorySidebarMetaText\(card\);/);
+
+  // 视图开着起定时器、离开就停；到点重取快照，让队列与统计跟着变
+  assert.match(memory, /const MEMORY_DUE_TICK_MS = 5000;/);
+  assert.match(memory, /memoryDueTimer = window\.setInterval\(tickMemoryDue, MEMORY_DUE_TICK_MS\);/);
+  assert.match(memory, /if \(hasMemoryDueCrossed\(now\)\) \{\s*\n\s*refreshMemoryDueSnapshot\(\);/);
+  assert.match(memory, /function startMemoryDueTicker\(\)/);
+  assert.match(memory, /startMemoryDueTicker\(\);/, 'openMemoryView 要起定时器');
+  assert.match(memory, /stopMemoryDueTicker\(\);/, 'closeMemoryView 要停定时器');
+  // 只有文案就地改；重画列表会甩掉滚动位置，所以刷新时要把它留住
+  assert.match(memory, /function syncMemoryDueText\(now\)/);
+  assert.match(memory, /const keepScrollTop = noteList\.scrollTop;/);
+  assert.match(memory, /noteList\.scrollTop = keepScrollTop;/);
+});
+
 test('记忆卡学习顺序：默认按顺序、可切随机，并随同步清单带到手机端', () => {
   const sm2 = pc('lib/sm2-scheduler.js');
   const store = pc('lib/memory-card-store.js');

@@ -58,6 +58,52 @@ function getMemoryCardById(cardId) {
   return (memorySnapshot?.cards || []).find((card) => card.id === cardId) || null;
 }
 
+// 到期文案（「1 分钟」「5 天」）是主进程按取快照那一刻算好的字符串，只显示不重算的话，
+// 分钟级步骤走完了界面还停在「1 分钟」，「开始学习（N）」也不会把卡放回队列——
+// 得手动点一下「记忆」才刷新。这里每 5 秒自己走一遍文案，真有卡到点就重取快照。
+//
+// 文案不另写一套格式：用渲染层已加载的同一份 describeGap / isCardDue（UMD，见 index.html），
+// 免得界面说「还剩 2 分钟」而主进程按 1 分钟排队。
+const MEMORY_DUE_TICK_MS = 5000;
+let memoryDueTimer = null;
+let memoryDueRefreshing = false;
+
+function getMemoryScheduler() {
+  return window.NoticeNoteSm2Scheduler || null;
+}
+
+function memoryGapText(card, now = Date.now()) {
+  const scheduler = getMemoryScheduler();
+  if (!scheduler) {
+    return card.dueLabel || "—";
+  }
+  if (card.state === "new") {
+    return "未开始";
+  }
+  return scheduler.isCardDue(card, now) ? "现在" : scheduler.describeGap(card.dueAt, now);
+}
+
+function memoryStateText(card) {
+  return MEMORY_STATE_LABELS[card.state] || card.state;
+}
+
+// 学习页信息行：状态 · 还剩多久 · 前两个类型
+function memoryStudyMetaText(card, now = Date.now()) {
+  const cardTypes = card.types || [];
+  const typeSuffix = cardTypes.length
+    ? ` · ${cardTypes.slice(0, 2).join("、")}${cardTypes.length > 2 ? "…" : ""}`
+    : "";
+  return `${memoryStateText(card)} · ${memoryGapText(card, now)}${typeSuffix}`;
+}
+
+// 侧栏条目：「全部」视图里把类型带上，已按类型筛选时不重复显示同一个后缀
+function memorySidebarMetaText(card, now = Date.now()) {
+  const typeSuffix = !memoryTypeFilter && card.types?.length
+    ? ` · ${card.types.join("、")}`
+    : "";
+  return `${memoryStateText(card)} · ${memoryGapText(card, now)}${typeSuffix}`;
+}
+
 function getMemoryQueueIds() {
   const queue = memorySnapshot?.queue;
   if (!queue) {
@@ -103,6 +149,109 @@ async function ensureMemorySnapshot(force = false) {
   return applyMemorySnapshot(await window.noticeNote.listMemoryCards());
 }
 
+// 到点检测：快照里的 isDue 是取快照那一刻的判断，和现在不一致，
+// 说明有卡刚好走到期了——队列、统计、「开始学习（N）」都得跟着重算。
+function hasMemoryDueCrossed(now) {
+  const scheduler = getMemoryScheduler();
+  if (!scheduler || !memorySnapshot) {
+    return false;
+  }
+  return memorySnapshot.cards.some((card) => scheduler.isCardDue(card, now) !== Boolean(card.isDue));
+}
+
+// 只改文案，不重建列表：每 5 秒重画一次侧栏会把滚动位置和焦点一起甩掉。
+function syncMemoryDueText(now) {
+  if (!memorySnapshot) {
+    return;
+  }
+  if (memoryView && !memoryView.hidden && memoryViewMode === "study") {
+    const card = getMemoryCardById(memoryCurrentCardId);
+    if (card) {
+      const text = memoryStudyMetaText(card, now);
+      if (memoryCardMeta && memoryCardMeta.textContent !== text) {
+        memoryCardMeta.textContent = text;
+      }
+    }
+  }
+  if (!noteList || sidebarViewMode !== "memory") {
+    return;
+  }
+  // 卡多时逐条 find 是 O(n²)，这里先建一次索引。
+  const cardsById = new Map((memorySnapshot.cards || []).map((card) => [card.id, card]));
+  for (const item of noteList.querySelectorAll("[data-memory-card-id]")) {
+    const card = cardsById.get(item.dataset.memoryCardId);
+    const meta = item.querySelector(".memory-sidebar-item-meta");
+    if (!card || !meta) {
+      continue;
+    }
+    const text = memorySidebarMetaText(card, now);
+    if (meta.textContent !== text) {
+      meta.textContent = text;
+    }
+  }
+}
+
+async function refreshMemoryDueSnapshot() {
+  if (memoryDueRefreshing) {
+    return;
+  }
+  memoryDueRefreshing = true;
+  try {
+    await ensureMemorySnapshot(true);
+  } catch (error) {
+    console.error("刷新记忆卡到期状态失败:", error);
+    return;
+  } finally {
+    memoryDueRefreshing = false;
+  }
+  if (sidebarViewMode === "memory") {
+    renderMemorySidebar();
+  }
+  if (!memoryView || memoryView.hidden) {
+    return;
+  }
+  // 正在编辑卡片或改参数时只刷统计，和「切回窗口」那条链路同一个尺度。
+  if (memoryViewMode === "study") {
+    renderMemoryView();
+  } else {
+    renderMemoryStats();
+  }
+}
+
+function tickMemoryDue() {
+  if (!memorySnapshot || memoryDueRefreshing) {
+    return;
+  }
+  if (memoryView && memoryView.hidden) {
+    return;
+  }
+  // 判定进行中不插队：这会儿重画会把「判定中」的按钮和输入状态冲掉。
+  if (memoryJudgeState === "judging") {
+    return;
+  }
+  const now = Date.now();
+  syncMemoryDueText(now);
+  if (hasMemoryDueCrossed(now)) {
+    refreshMemoryDueSnapshot();
+  }
+}
+
+function startMemoryDueTicker() {
+  stopMemoryDueTicker();
+  // 拿不到调度器就不起定时器：文案退回快照里的值，行为和以前一致。
+  if (!getMemoryScheduler()) {
+    return;
+  }
+  memoryDueTimer = window.setInterval(tickMemoryDue, MEMORY_DUE_TICK_MS);
+}
+
+function stopMemoryDueTicker() {
+  if (memoryDueTimer) {
+    window.clearInterval(memoryDueTimer);
+    memoryDueTimer = null;
+  }
+}
+
 async function openMemoryView() {
   setSidebarViewMode("memory", false);
   renderBreadcrumb();
@@ -121,6 +270,8 @@ async function openMemoryView() {
   resetMemoryJudgeState();
   renderNoteList();
   renderMemoryView();
+  // 视图开着就一直盯着到期时间：分钟级步骤不该靠「再点一下记忆」才刷新。
+  startMemoryDueTicker();
   focusMemoryAnswerInput();
   loadMemoryAnswersForCard(memoryCurrentCardId);
 }
@@ -130,6 +281,7 @@ function closeMemoryView() {
   if (!memoryView || memoryView.hidden) {
     return;
   }
+  stopMemoryDueTicker();
   // 模态框挂在 body 上，不跟着视图隐藏，得显式收掉。
   if (memoryMnemonicDialog?.open) {
     memoryMnemonicDialog.close();
@@ -243,11 +395,7 @@ function renderMemoryStudyPanel() {
 
   memoryStudyPanel.hidden = false;
   memoryEmptyState.hidden = true;
-  const cardTypes = card.types || [];
-  const typeSuffix = cardTypes.length
-    ? ` · ${cardTypes.slice(0, 2).join("、")}${cardTypes.length > 2 ? "…" : ""}`
-    : "";
-  memoryCardMeta.textContent = `${MEMORY_STATE_LABELS[card.state] || card.state} · ${card.dueLabel}${typeSuffix}`;
+  memoryCardMeta.textContent = memoryStudyMetaText(card);
   // 进度用「本轮第几张」表示，比单纯报总数更能说明还要点几次。
   const queueIds = getMemoryQueueIds();
   const index = queueIds.indexOf(card.id);
@@ -1152,6 +1300,7 @@ function startMemoryStudyFromSidebar() {
 
 // 侧边栏「记忆」列表：先显示今天的队列，再显示其余卡片。
 // 由 sidebar.js 的 renderNoteList 分发进来，元素每次重建，不保留旧监听。
+// 到点刷新会直接调这里重画，滚动位置得留住，否则正翻到下面的列表被拽回顶部。
 function renderMemorySidebar() {
   if (!noteList) {
     return;
@@ -1176,6 +1325,7 @@ function renderMemorySidebar() {
     return;
   }
 
+  const keepScrollTop = noteList.scrollTop;
   noteList.innerHTML = "";
   const stats = memorySnapshot.stats || {};
   const header = document.createElement("div");
@@ -1222,12 +1372,7 @@ function renderMemorySidebar() {
     front.textContent = card.front || "（空白正面）";
     const meta = document.createElement("span");
     meta.className = "memory-sidebar-item-meta";
-    // 「全部」视图里把类型带上，一眼看出为什么它属于哪个分组；
-    // 已经按类型筛选时不重复显示同一个后缀。
-    const typeSuffix = !memoryTypeFilter && card.types?.length
-      ? ` · ${card.types.join("、")}`
-      : "";
-    meta.textContent = `${MEMORY_STATE_LABELS[card.state] || card.state} · ${card.dueLabel}${typeSuffix}`;
+    meta.textContent = memorySidebarMetaText(card);
     item.append(front, meta);
     item.addEventListener("click", () => {
       memoryViewMode = "study";
@@ -1236,6 +1381,7 @@ function renderMemorySidebar() {
     list.append(item);
   }
   noteList.append(list);
+  noteList.scrollTop = keepScrollTop;
 }
 
 function handleMemoryKeydown(event) {
