@@ -1,6 +1,6 @@
 {
   "name": "notice-note",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "本地优先的 Markdown 笔记工具：按天归档的日记与提醒",
   "main": "notice_note_client_pc/src/main.js",
   "scripts": {
