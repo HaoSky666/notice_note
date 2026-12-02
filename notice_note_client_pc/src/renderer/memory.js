@@ -292,6 +292,7 @@ function closeMemoryView() {
   memoryRevealed = false;
   resetMemoryJudgeState();
   memoryAnswersExpanded = false;
+  memoryCompareEntryId = null;
   renderEditor();
 }
 
@@ -371,6 +372,7 @@ async function setMemoryTypeFilter(typeName) {
     applyMemorySnapshot(await window.noticeNote.filterMemoryCards({ type: typeName || null }));
     memoryCurrentCardId = getMemoryQueueIds()[0] || memorySnapshot.cards[0]?.id || null;
     memoryRevealed = false;
+    memoryCompareEntryId = null;
     memoryViewMode = "study";
     renderNoteList();
     renderMemoryView();
@@ -422,6 +424,7 @@ function renderMemoryStudyPanel() {
   // 四个区域互斥：作答输入（只在问题面）/ 判定结果 / 手动四档（兜底或改判）/ 显示答案（无 AI 时）。
   renderMemoryAnswerZone(card);
   renderMemoryJudgeResultBar();
+  renderMemoryCompare(card);
   renderMemoryAnswerHistory(card);
   renderMemoryStudyHint();
 }
@@ -442,6 +445,9 @@ function renderMemoryAnswerZone(card) {
   memoryRevealButton.hidden = memoryRevealed || aiReady;
   memoryAnswerZone.hidden = !showAnswerInput;
   memoryRatingBar.hidden = !showRatingBar;
+  // 作答时卡片要让出高度：文本域跟着内容长高，62vh 的封顶会先把题干挤成一条缝。
+  // 这是纯显示状态，翻面 / 出结果就撤掉，别让答案面还挂着放宽的卡片。
+  memoryStudyPanel?.classList.toggle("is-answering", showAnswerInput);
   if (!showAnswerInput) {
     return;
   }
@@ -455,6 +461,7 @@ function renderMemoryAnswerZone(card) {
   if (memoryAnswerInput && memoryAnswerInput.value !== memoryAnswerDraft) {
     memoryAnswerInput.value = memoryAnswerDraft;
   }
+  syncMemoryAnswerInputHeight();
 
   const judging = memoryJudgeState === "judging";
   if (memoryAnswerInput) {
@@ -474,6 +481,23 @@ function renderMemoryAnswerZone(card) {
     memoryAnswerHint.classList.remove("is-error");
     memoryAnswerHint.hidden = false;
   }
+}
+
+// 作答框随内容长高：写长答案不用一直手动拖，也免得答案被框口切掉。
+// 高度上限交给 CSS 的 max-height，超过就是文本域自己内部滚动——
+// 这里只管「按内容撑开」，不重复算一遍上限。
+function syncMemoryAnswerInputHeight() {
+  if (!memoryAnswerInput) {
+    return;
+  }
+  // 面板没显示时量到的是 0，别把高度写成 2px；等下次渲染会重新算
+  if (memoryAnswerInput.offsetParent === null) {
+    return;
+  }
+  // 先归零再量：不重置的话删掉几行后 scrollHeight 还是上次撑开的高度，缩不回去
+  memoryAnswerInput.style.height = "auto";
+  const borders = memoryAnswerInput.offsetHeight - memoryAnswerInput.clientHeight;
+  memoryAnswerInput.style.height = `${memoryAnswerInput.scrollHeight + borders}px`;
 }
 
 // 新卡进来就把光标放进作答框：敲字不用先点一下。提交走「提交判定」按钮，
@@ -507,9 +531,12 @@ function renderMemoryJudgeResultBar() {
     memoryJudgeOverrideButton.hidden = false;
     memoryJudgeNextButton.hidden = false;
     memoryJudgeResultBar.classList.remove("is-error");
+    // 结果条收了就把展开状态一起清掉：下一张卡理由短的时候不该还挂个「收起」
+    memoryJudgeReasonExpanded = false;
     for (const button of document.querySelectorAll("[data-memory-rating]")) {
       button.classList.remove("is-current");
     }
+    syncMemoryJudgeReasonToggle();
     renderMemoryAnswerReview();
     return;
   }
@@ -534,7 +561,42 @@ function renderMemoryJudgeResultBar() {
       && result.rating === button.dataset.memoryRating;
     button.classList.toggle("is-current", isCurrent);
   }
+  syncMemoryJudgeReasonToggle();
   renderMemoryAnswerReview();
+}
+
+// 理由两行封顶（.memory-judge-reason 的 line-clamp），被裁掉的部分只能点开看。
+// 这条理由在别处没有第二份：renderMemoryCompare 对「本次作答」故意不重复，
+// 右栏只给历史条目的理由，所以这里不给出口就等于丢了。
+function syncMemoryJudgeReasonToggle() {
+  if (!memoryJudgeReason || !memoryJudgeReasonToggle) {
+    return;
+  }
+  const reasonText = String(memoryJudgeReason.textContent || "").trim();
+  const hasReason = Boolean(reasonText) && !memoryJudgeResultBar?.classList.contains("is-error");
+  if (!hasReason) {
+    memoryJudgeReasonExpanded = false;
+  }
+  const expanded = hasReason && memoryJudgeReasonExpanded;
+  memoryJudgeResultBar?.classList.toggle("is-expanded", expanded);
+  memoryJudgeReason.classList.toggle("is-expanded", expanded);
+  if (!hasReason) {
+    memoryJudgeReasonToggle.hidden = true;
+    return;
+  }
+  memoryJudgeReasonToggle.hidden = false;
+  if (expanded) {
+    memoryJudgeReasonToggle.textContent = "收起";
+    return;
+  }
+  memoryJudgeReasonToggle.textContent = "展开全文";
+  // 面板没显示时量不出高度（scrollHeight / clientHeight 都是 0），
+  // 先按长度粗判；等 openMemoryView 重渲染一次就会按真实高度收紧。
+  const measurable = memoryJudgeReason.offsetParent !== null;
+  const overflowing = measurable
+    ? memoryJudgeReason.scrollHeight - memoryJudgeReason.clientHeight > 1
+    : reasonText.length > 80;
+  memoryJudgeReasonToggle.hidden = !overflowing;
 }
 
 // 背面审阅：只有模型明确说「卡片答案有误 / 不全」并且给了替换答案时才出现。
@@ -656,7 +718,138 @@ function formatMemoryAnswerTime(value) {
   return sameYear ? `${day} ${clock}` : `${date.getFullYear()}-${day} ${clock}`;
 }
 
-// 作答历史：默认折叠，只露一行标题和条数。
+// 答案面右栏：把你写过的原文摆到标准答案旁边，翻页只换右栏不动左栏，
+// 眼睛不用在两次渲染之间重新找位置。
+function memoryCompareEntries(card) {
+  return memoryAnswersCardId === card.id ? memoryAnswers : [];
+}
+
+// 判定刚回来、历史还没拉回来时先用刚提交的原文顶上，
+// 否则右栏会先空一下再冒出来——翻面瞬间的布局跳一下很显眼。
+function memoryComparePendingEntry(card) {
+  const result = memoryJudgeResult;
+  if (!result || result.cardId !== card.id || !result.answer) {
+    return null;
+  }
+  if (memoryJudgeState !== "result" && memoryJudgeState !== "override") {
+    return null;
+  }
+  return {
+    id: "",
+    answer: result.answer,
+    rating: result.rating,
+    reason: "",
+    createdAt: "",
+    pending: true
+  };
+}
+
+function renderMemoryCompare(card) {
+  if (!memoryCompare || !memoryCompareMine || !memoryCompareBar) {
+    return;
+  }
+  const entries = memoryCompareEntries(card);
+  let index = -1;
+  if (memoryCompareEntryId) {
+    index = entries.findIndex((item) => item.id === memoryCompareEntryId);
+    // 选中的那条被删了（或换了卡）就回落到最新一条，别让状态一直指向不存在的 id。
+    if (index < 0 && entries.length) {
+      memoryCompareEntryId = null;
+    }
+  }
+  let entry = index >= 0 ? entries[index] : null;
+  if (!entry && entries.length) {
+    entry = entries[0];
+    index = 0;
+  }
+  if (!entry) {
+    entry = memoryComparePendingEntry(card);
+  }
+
+  // 历史里存着上次的作答原文，翻面前露出来等于把答案提前说了。
+  const show = Boolean(memoryRevealed && entry);
+  // 问题面整块收起：留一个空的 grid 会在题干下面多出 16px 的 flex gap
+  memoryCompare.hidden = !memoryRevealed;
+  memoryCompare.classList.toggle("has-mine", show);
+  memoryCompareMine.hidden = !show;
+  memoryCompareBar.hidden = !show;
+  memoryStudyPanel?.classList.toggle("is-compare", show);
+  if (!show) {
+    memoryCompareText.textContent = "";
+    memoryCompareReason.hidden = true;
+    return;
+  }
+
+  memoryCompareText.textContent = entry.answer || "（空回答）";
+  const reason = String(entry.reason || "").trim();
+  // 本次作答的理由就在下面的判定条里，右栏再抄一遍等于同一句话出现两次。
+  const currentAttempt = (memoryJudgeState === "result" || memoryJudgeState === "override") && index === 0;
+  memoryCompareReason.textContent = reason;
+  memoryCompareReason.hidden = !reason || currentAttempt;
+  const ratingLabel = MEMORY_RATING_LABELS[entry.rating] || "";
+  memoryCompareRating.hidden = !ratingLabel;
+  memoryCompareRating.dataset.rating = entry.rating || "";
+  memoryCompareRating.textContent = ratingLabel;
+
+  if (entry.pending) {
+    memoryCompareIndex.textContent = "刚提交的这次";
+    memoryCompareCount.textContent = "";
+    memoryComparePrev.disabled = true;
+    memoryCompareNext.disabled = true;
+    if (memoryCompareAll) {
+      memoryCompareAll.textContent = "全部记录";
+      memoryCompareAll.setAttribute("aria-expanded", "false");
+    }
+    return;
+  }
+
+  const total = entries.length;
+  const time = formatMemoryAnswerTime(entry.createdAt);
+  memoryCompareIndex.textContent = `第 ${total - index} 次${time ? ` · ${time}` : ""}`;
+  memoryCompareCount.textContent = `共 ${total} 次`;
+  // 列表倒序（最新在前）：-1 是更晚的一次，+1 是更早的一次。
+  memoryComparePrev.disabled = index >= total - 1;
+  memoryCompareNext.disabled = index <= 0;
+  if (memoryCompareAll) {
+    memoryCompareAll.textContent = memoryAnswersExpanded ? "收起记录" : "全部记录";
+    memoryCompareAll.setAttribute("aria-expanded", memoryAnswersExpanded ? "true" : "false");
+  }
+}
+
+function stepMemoryCompare(direction) {
+  const card = getMemoryCardById(memoryCurrentCardId);
+  if (!card) {
+    return;
+  }
+  const entries = memoryCompareEntries(card);
+  if (entries.length < 2) {
+    return;
+  }
+  const current = memoryCompareEntryId
+    ? entries.findIndex((item) => item.id === memoryCompareEntryId)
+    : 0;
+  const next = (current >= 0 ? current : 0) + direction;
+  if (next < 0 || next >= entries.length) {
+    return;
+  }
+  memoryCompareEntryId = entries[next].id;
+  renderMemoryCompare(card);
+  renderMemoryAnswerHistory(card);
+}
+
+// 历史列表里点「对照」：把这条放进右栏，再把视线带回卡片。
+function focusMemoryCompareEntry(entryId) {
+  memoryCompareEntryId = entryId;
+  const card = getMemoryCardById(memoryCurrentCardId);
+  if (!card) {
+    return;
+  }
+  renderMemoryCompare(card);
+  renderMemoryAnswerHistory(card);
+  memoryCompareBar?.scrollIntoView({ block: "nearest" });
+}
+
+// 作答历史：默认折叠，展开入口是卡片上的「全部记录」（这里那行标题已隐藏）。
 // 列表每次重建，条目上直接挂删除监听，不留旧引用。
 function renderMemoryAnswerHistory(card) {
   if (!memoryAnswerHistory) {
@@ -708,6 +901,14 @@ function renderMemoryAnswerHistory(card) {
     reason.className = "memory-history-reason";
     reason.textContent = entry.reason || "";
 
+    const compare = document.createElement("button");
+    compare.type = "button";
+    compare.className = "memory-history-compare";
+    compare.textContent = "对照";
+    compare.title = "把这一次的作答摆到答案旁边";
+    compare.setAttribute("aria-label", "把这一次的作答摆到答案旁边");
+    compare.addEventListener("click", () => focusMemoryCompareEntry(entry.id));
+
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "memory-history-remove";
@@ -716,7 +917,16 @@ function renderMemoryAnswerHistory(card) {
     remove.setAttribute("aria-label", "删除这条作答记录");
     remove.addEventListener("click", () => deleteMemoryAnswerEntry(entry.id));
 
-    item.append(head, text, reason, remove);
+    const actions = document.createElement("span");
+    actions.className = "memory-history-actions";
+    actions.append(compare, remove);
+
+    const comparedId = memoryCompareEntryId || entries[0]?.id || "";
+    if (comparedId && entry.id === comparedId) {
+      item.classList.add("is-compared");
+    }
+
+    item.append(head, text, reason, actions);
     memoryAnswerHistoryList.append(item);
   }
 }
@@ -914,6 +1124,7 @@ function selectMemoryCard(cardId) {
     memoryAnswers = [];
     memoryAnswersCardId = null;
     memoryAnswersExpanded = false;
+    memoryCompareEntryId = null;
     memoryAnswerDraft = "";
     memoryAnswerDraftCardId = null;
   }
@@ -962,11 +1173,14 @@ async function submitMemoryAnswer() {
   try {
     const result = await window.noticeNote.judgeMemoryAnswer({ cardId, answer });
     applyMemorySnapshot(result.snapshot);
-    memoryJudgeResult = result.judgment;
+    // 把原文一起带上：历史还没拉回来时右栏先有内容，翻面不会先空一下。
+    memoryJudgeResult = { ...result.judgment, cardId, answer };
     memoryJudgeState = "result";
     memoryJudgeError = "";
     // 判完才翻答案：先看答案再作答，回忆就白做了。
     memoryRevealed = true;
+    // 刚提交的这次永远排最前：先把对照位归零，别让它停在上一轮翻到的那条。
+    memoryCompareEntryId = null;
     memoryAnswerDraft = "";
     memoryAnswerDraftCardId = null;
     if (memoryCurrentCardId === cardId) {
@@ -1004,7 +1218,8 @@ async function applyMemoryJudgeOverride(rating) {
   try {
     const response = await window.noticeNote.rejudgeMemoryAnswer({ cardId, rating });
     applyMemorySnapshot(response.snapshot);
-    memoryJudgeResult = { ...response.judgment, cardId };
+    // 原文留着：改判后历史会重拉，期间右栏还能靠它顶住，不会闪空。
+    memoryJudgeResult = { ...response.judgment, cardId, answer: memoryJudgeResult?.answer };
     memoryJudgeState = "result";
     renderMemoryView();
     loadMemoryAnswersForCard(cardId);
@@ -1023,6 +1238,7 @@ function goToNextMemoryCard() {
   memoryAnswers = [];
   memoryAnswersCardId = null;
   memoryAnswersExpanded = false;
+  memoryCompareEntryId = null;
   renderNoteList();
   renderMemoryView();
   focusMemoryAnswerInput();
@@ -1045,6 +1261,7 @@ async function loadMemoryAnswersForCard(cardId) {
     memoryAnswersCardId = cardId;
     const card = getMemoryCardById(memoryCurrentCardId);
     if (card && card.id === cardId && memoryView && !memoryView.hidden) {
+      renderMemoryCompare(card);
       renderMemoryAnswerHistory(card);
     }
   } catch (error) {
@@ -1060,8 +1277,12 @@ async function deleteMemoryAnswerEntry(entryId) {
   try {
     const result = await window.noticeNote.deleteMemoryAnswer({ cardId, entryId });
     memoryAnswers = Array.isArray(result?.entries) ? result.entries : [];
+    if (memoryCompareEntryId === entryId) {
+      memoryCompareEntryId = null;
+    }
     const card = getMemoryCardById(memoryCurrentCardId);
     if (card) {
+      renderMemoryCompare(card);
       renderMemoryAnswerHistory(card);
     }
   } catch (error) {
@@ -1075,6 +1296,11 @@ function toggleMemoryAnswerHistory() {
   const card = getMemoryCardById(memoryCurrentCardId);
   if (card) {
     renderMemoryAnswerHistory(card);
+    renderMemoryCompare(card);
+  }
+  // 列表在卡片下面，卡片高的时候展开等于什么也没发生——把它带进视野。
+  if (memoryAnswersExpanded) {
+    memoryAnswerHistory?.scrollIntoView({ block: "nearest" });
   }
 }
 
@@ -1096,6 +1322,8 @@ async function rateMemoryCard(rating) {
     resetMemoryJudgeState();
     memoryAnswers = [];
     memoryAnswersCardId = null;
+    memoryAnswersExpanded = false;
+    memoryCompareEntryId = null;
     renderNoteList();
     renderMemoryView();
     loadMemoryAnswersForCard(memoryCurrentCardId);
@@ -1664,9 +1892,14 @@ function bindMemoryCardEvents() {
   memoryJudgeNextButton?.addEventListener("click", goToNextMemoryCard);
   memoryJudgeOverrideButton?.addEventListener("click", openMemoryJudgeOverride);
   memoryAnswerHistoryToggle?.addEventListener("click", toggleMemoryAnswerHistory);
+  // 列表倒序（最新在前）：‹ 往前翻是更早的一次，› 往后翻是更晚的一次。
+  memoryComparePrev?.addEventListener("click", () => stepMemoryCompare(1));
+  memoryCompareNext?.addEventListener("click", () => stepMemoryCompare(-1));
+  memoryCompareAll?.addEventListener("click", toggleMemoryAnswerHistory);
   memoryAnswerInput?.addEventListener("input", () => {
     memoryAnswerDraft = memoryAnswerInput.value;
     memoryAnswerDraftCardId = memoryCurrentCardId;
+    syncMemoryAnswerInputHeight();
   });
   memoryAnswerInput?.addEventListener("keydown", (event) => {
     // 输入法还在拼写时 Esc 是取消候选，不能顺手把焦点也撤走。
@@ -1745,6 +1978,11 @@ function bindMemoryCardEvents() {
   }
   memoryAnswerReviewCopy?.addEventListener("click", copyMemorySuggestedAnswer);
   memoryAnswerReviewEdit?.addEventListener("click", editMemoryCardWithSuggestedAnswer);
+  // 判定理由只看两行，长理由靠这个开关铺开看完整版
+  memoryJudgeReasonToggle?.addEventListener("click", () => {
+    memoryJudgeReasonExpanded = !memoryJudgeReasonExpanded;
+    syncMemoryJudgeReasonToggle();
+  });
   // 切换笔记库时主进程会整组换牌，这里跟着换快照；当前卡失效就回退到队首。
   window.noticeNote?.onMemoryChanged?.((snapshot) => {
     applyMemorySnapshot(snapshot);

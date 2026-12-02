@@ -147,7 +147,6 @@ function renderWorkspaceTabs() {
     item.append(mainButton, closeButton);
     workspaceTabsRoot.append(item);
   }
-  renderDailyReviewBar();
 }
 function beginWorkspaceTabPointerDrag(event, item, tabKey) {
   if (event.button !== 0 || workspaceTabPointerDrag) {
@@ -326,45 +325,6 @@ function getActiveWorkspaceTab() {
       return getWorkspaceTabKey(tab.type, tab.id) === activeWorkspaceTabKey;
     }) || null
   );
-}
-function renderDailyReviewBar() {
-  const tab = getActiveWorkspaceTab();
-  const resource = tab ? getWorkspaceTabResource(tab) : null;
-  dailyReviewBar.hidden = !resource?.isDailyReview;
-  if (!resource?.isDailyReview) {
-    return;
-  }
-  dailyReviewLastTime.textContent = resource.dailyReviewLastReviewedAt
-    ? `上次回顾：${formatListDateTime(resource.dailyReviewLastReviewedAt)}`
-    : "上次回顾：从未完成回顾";
-}
-async function handleActiveDailyReview(action) {
-  const tab = getActiveWorkspaceTab();
-  const resource = tab ? getWorkspaceTabResource(tab) : null;
-  if (!tab || !resource?.isDailyReview) {
-    return;
-  }
-
-  deferDailyReviewButton.disabled = true;
-  completeDailyReviewButton.disabled = true;
-  try {
-    // 回顾操作按天进行：解析当前文件所属的回顾日
-    const dayKey = tab.type === "note"
-      ? getNoteReviewDayKey(resource)
-      : getFileReviewDayKey(resource);
-    if (!dayKey) {
-      throw new Error("无法确定当前文件的回顾日期");
-    }
-    await window.noticeNote.handleDailyReview(dayKey, action);
-    resource.isDailyReview = false;
-    renderNoteList();
-    renderWorkspaceTabs();
-  } catch (error) {
-    alert(error.message || "更新每日回顾失败");
-  } finally {
-    deferDailyReviewButton.disabled = false;
-    completeDailyReviewButton.disabled = false;
-  }
 }
 function saveActiveWorkspaceTabViewState() {
   if (!activeWorkspaceTabKey) {

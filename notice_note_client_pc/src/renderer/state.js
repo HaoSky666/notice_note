@@ -89,9 +89,14 @@ const appState = {
   memoryJudgeState: "idle",
   memoryJudgeResult: null,
   memoryJudgeError: "",
+  // 判定理由默认两行截断（理由太长会把结果条撑成一段话），这里记展开状态。
+  // 换卡、重新判定、判定失败都归零，别把上一张的展开状态带过来。
+  memoryJudgeReasonExpanded: false,
   memoryAnswers: [],
   memoryAnswersCardId: null,
   memoryAnswersExpanded: false,
+  // 答案面右侧对照的是哪一条历史；null = 跟着最新一条走。
+  memoryCompareEntryId: null,
   // 历史请求序号：快速切卡时丢弃后到的旧响应。
   memoryAnswersSeq: 0,
   // 设置弹窗里的 AI 判定配置（含 apiKey，只在主进程与设置页之间流转）。

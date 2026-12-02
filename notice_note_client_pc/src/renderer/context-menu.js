@@ -178,9 +178,9 @@ function showEditorContextMenu(x, y, target) {
     contextMenu.style.top = `${y - rect.height}px`;
   }
 }
-// 回顾文件由回顾目录统一管理：把它移出目录等于从回顾体系里摘掉，
+// 日记文件由日记目录统一管理：把它移出目录等于从日记体系里摘掉，
 // 而 notes:move / files:move 不会同步 isReviewFile，会留下内存与磁盘不一致的状态。
-// 所以回顾项的菜单不提供「移动到…」，其余项目与普通笔记一致。
+// 所以日记项的菜单不提供「移动到…」，其余项目与普通笔记一致。
 function isReviewEntry(entry) {
   if (!entry) {
     return false;
@@ -209,7 +209,7 @@ function showContextMenu(x, y, entry = null) {
         window.noticeNote.copyEntryPath(entry).catch((error) => window.showErrorToast?.(error, "操作失败"));
       }),
     );
-    // 回顾 / 日历 / 文件列表里的笔记都能直接做成记忆卡。
+    // 日记 / 提醒 / 文件列表里的笔记都能直接做成记忆卡。
     // 卡片只存正面、背面纯文本，资料文件（file）没有正文可读，所以不提供这一项。
     if (entry.type === "note") {
       contextMenu.append(

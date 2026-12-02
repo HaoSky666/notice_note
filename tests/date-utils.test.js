@@ -6,8 +6,7 @@ const {
   addMonthsClamped,
   addDays,
   getReminderFiredSlots,
-  getLatestDateTime,
-  AUTO_REMINDER_DAY_OFFSETS
+  getLatestDateTime
 } = require('../notice_note_client_pc/src/lib/date-utils');
 
 test('addMonthsClamped: 1/31 加一个月得到 2 月最后一天，不溢出到 3 月', () => {
@@ -38,21 +37,6 @@ test('addDays: 跨月跨年不丢本地时间', () => {
   assert.equal(toLocalDateKey(addDays(new Date(2026, 0, 31), 1)), '2026-02-01');
   assert.equal(toLocalDateKey(addDays(new Date(2026, 11, 31), 1)), '2027-01-01');
   assert.equal(addDays(new Date(), Number.NaN), null);
-});
-
-test('自动排期的五个复习日：第 2/3/7/15/30 天（当天算第 1 天）', () => {
-  // 偏移是「距当天几天」，所以 1/2/6/14/29 对应第 2/3/7/15/30 天。
-  assert.deepEqual(AUTO_REMINDER_DAY_OFFSETS, [1, 2, 6, 14, 29]);
-  const today = new Date(2026, 0, 31, 9, 0);
-  const dates = AUTO_REMINDER_DAY_OFFSETS.map((offset) => toLocalDateKey(addDays(today, offset)));
-  assert.deepEqual(dates, [
-    '2026-02-01',
-    '2026-02-02',
-    '2026-02-06',
-    '2026-02-14',
-    '2026-03-01'
-  ]);
-  assert.equal(new Set(dates).size, 5);
 });
 
 test('isValidReviewDate 只接受 YYYY-MM-DD', () => {

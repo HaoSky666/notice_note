@@ -14,7 +14,7 @@ module.exports = function registerFoldersIpc(ctx) {
     const folder = ctx.folders.find(f => f.id === folderId);
     if (!folder) throw new Error('文件夹不存在');
     ctx.assertFolderAccessible(folderId);
-    // 回顾目录被移走后就不在笔记根目录下，回顾体系会静默失效（R10）。
+    // 日记目录被移走后就不在笔记根目录下，日记体系会静默失效（R10）。
     ctx.assertMutableFolder(folder, '移动');
     const movingIds = new Set([folderId]);
     let foundDescendant = true;
@@ -28,7 +28,7 @@ module.exports = function registerFoldersIpc(ctx) {
       }
     }
     if (ctx.folders.some((item) => movingIds.has(item.id) && item.isReviewFolder)) {
-      throw new Error('不能移动包含回顾目录的文件夹，否则其中的内容会脱离回顾体系');
+      throw new Error('不能移动包含日记目录的文件夹，否则其中的内容会脱离日记体系');
     }
 
     const normalizedTargetFolderId = targetFolderId || null;

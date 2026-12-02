@@ -14,7 +14,6 @@ const SHARED_LIBS = [
   'sm2-scheduler.js',
   'memory-card-store.js',
   'ai-judge.js',
-  'review-queue.js',
   'day-index.js',
   'sync-merge.js'
 ];

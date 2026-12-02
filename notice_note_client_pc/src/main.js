@@ -35,10 +35,8 @@ const {
 } = require('./lib/fs-utils');
 const {
   DAILY_REMINDER_TIMES,
-  AUTO_REMINDER_DAY_OFFSETS,
   getLatestDateTime,
   toLocalDateKey,
-  addDays,
   isValidReviewDate
 } = require('./lib/date-utils');
 const {
@@ -75,11 +73,6 @@ const {
   saveResourceMetadataFile
 } = require('./lib/resource-metadata');
 const {
-  sortReviewQueue,
-  moveInQueue,
-  pruneReviewOrder
-} = require('./lib/review-queue');
-const {
   mergeSidebarOrder,
   moveSidebarEntry
 } = require('./lib/sidebar-order');
@@ -99,6 +92,7 @@ const registerStorageIpc = require('./ipc/storage');
 const registerLibraryIpc = require('./ipc/library');
 const registerMemoryIpc = require('./ipc/memory-cards');
 const registerSyncIpc = require('./ipc/sync');
+const registerWindowIpc = require('./ipc/window');
 const {
   createCard: createMemoryCardRecord,
   scheduleCard: scheduleMemoryCard
@@ -143,9 +137,7 @@ const {
 } = require('./lib/sync-server');
 const {
   mergeMemoryCards,
-  mergeAnswerEntries,
-  mergeReviewHistory,
-  mergeReviewLog
+  mergeAnswerEntries
 } = require('./lib/sync-merge');
 
 const NOTES_DIR_NAME = 'notes';
@@ -158,13 +150,18 @@ const NOTE_METADATA_FILE_NAME = 'metadata.json';
 const FOLDER_METADATA_FILE_NAME = 'folders.json';
 const NOTE_BACKUP_DIR_NAME = 'backups';
 const OBSOLETE_MOBILE_IMAGE_CACHE_DIR_NAME = 'mobile-image-cache';
-// 回顾文件夹：该文件夹（含子文件夹）内的文件只出现在「回顾」Tab，不在「全部」显示
+// 日记文件夹：该文件夹（含子文件夹）内的文件只出现在「日记」Tab，不在「全部」显示
 const REVIEW_FOLDER_NAME = '.study_notice';
 const LEGACY_REVIEW_FOLDER_NAME = 'study_notice';
 const MOBILE_EXPORT_EXTENSION = 'notice-note-mobile';
 const MOBILE_PACKAGE_MAGIC = Buffer.from('NNMOBILE', 'ascii');
 const MOBILE_PACKAGE_VERSION = 2;
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'tray.png');
+// 自绘标题栏高度：必须和 styles.css 里 .app-titlebar 的 height 保持一致，
+// 否则右侧系统按钮的覆盖层会和页面内容错位。
+const TITLEBAR_HEIGHT = 38;
+const TITLEBAR_FALLBACK_COLOR = '#f7f5f0';
+const TITLEBAR_FALLBACK_SYMBOL = '#3d3830';
 
 let mainWindow;
 let tray;
@@ -186,29 +183,18 @@ let noteMetadata = {};
 let resourceMetadata = {};
 let folderMetadata = {};
 let internalNoteWrites = new Map();
-let dailyReviewEnabled = true;
-let dailyReviewSelection = { date: null, entryKey: null };
-let dailyReviewHistory = {};
-// 手动调整过的回顾顺序（dayKey 数组）。排在前面的先推；不在数组里的按历史排序。
-let dailyReviewOrder = [];
 // 侧边栏手动顺序：folder / note / file 三组 id 数组。
 // 只决定「同组内部」先后，目录永远在笔记之前、笔记在资源文件之前的分组不变。
-// 空数组 = 完全按默认规则（文件夹扫描序 / 笔记创建时间 + 今日回顾置顶 / 资源扫描序）。
+// 空数组 = 完全按默认规则（文件夹扫描序 / 笔记创建时间 / 资源扫描序）。
 let sidebarOrder = { folders: [], notes: [], files: [] };
-// 回顾面板「当天文件」的手动顺序：{ '2026-11-16': ['note:id', 'file:id'] }。
-// 只决定这一天内部谁先谁后，不影响「推哪一天」（那是 dailyReviewOrder 的事）。
+// 日记面板「当天文件」的手动顺序：{ '2026-11-16': ['note:id', 'file:id'] }。
+// 只决定这一天内部谁先谁后。
 let reviewDayOrder = {};
-let dailyReviewHandledDate = null;
-let dailyReviewDeferred = { date: null, entryKey: null };
 let reviewDatePrefillDone = false;
-// 天级提醒：一条记录 = 「某一天的内容」在「某个复习日」提醒一次
-// dayKey 是内容归属的那一天，date 是复习日；旧版 note.reminders 仅作历史数据保留，不再参与调度
+// 天级提醒：一条记录 = 「某一天的日记」在「某个提醒日」提醒一次
+// dayKey 是日记归属的那一天，date 是提醒日；旧版 note.reminders 仅作历史数据保留，不再参与调度
 let dayReminders = [];
 let dayRemindersMigrated = false;
-// 回顾事件日志：只在用户真的点「完成回顾」时追加，供日历展示。
-// 与 dailyReviewHistory 分开——后者是自动选天的排序锚点（每套只存最后一次），不是事件。
-let dayReviewLog = [];
-const DAY_REVIEW_LOG_LIMIT = 1000;
 // 记忆卡（SM-2 间隔重复）：跟着笔记库走，落盘到 notesPath/.memory_card/。
 // 切换笔记库时整组重置，不沿用上一个库的卡片与参数。
 let memoryCards = [];
@@ -231,7 +217,7 @@ let aiJudgeConfig = normalizeAiJudgeConfig({});
 let lastMemoryJudge = null;
 const MAX_MEMORY_CARD_TEXT = 20000;
 const unlockedFolderIds = new Set();
-// 启动时补发「错过的复习日」汇总通知，按本地日期去重，避免反复打扰
+// 启动时补发「错过的提醒日」汇总通知，按本地日期去重，避免反复打扰
 let missedReminderNoticeDate = null;
 let pendingMissedReminderNotice = null;
 let quitCheckInProgress = false;
@@ -260,6 +246,30 @@ if (!gotSingleInstanceLock) {
   });
 }
 
+// 只收 #rgb / #rrggbb：带 alpha 的色值在 Windows 覆盖层上不一定生效，宁可退回默认色。
+function normalizeTitleBarColor(value, fallback) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(text) ? text : fallback;
+}
+
+// 渲染层切主题后回写窗口按钮覆盖层配色（深色主题下默认的深色符号会看不见）。
+function applyTitleBarOverlay(payload) {
+  if (!mainWindow || typeof mainWindow.setTitleBarOverlay !== 'function') {
+    return false;
+  }
+  const { color, symbolColor } = payload || {};
+  try {
+    mainWindow.setTitleBarOverlay({
+      color: normalizeTitleBarColor(color, TITLEBAR_FALLBACK_COLOR),
+      symbolColor: normalizeTitleBarColor(symbolColor, TITLEBAR_FALLBACK_SYMBOL),
+      height: TITLEBAR_HEIGHT
+    });
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180,
@@ -269,6 +279,14 @@ function createWindow() {
     title: 'Notice Note',
     icon: APP_ICON_PATH,
     backgroundColor: '#f7f5f0',
+    // 标题栏交给页面自绘：只有这样「Notice Note」那一行才放得进按钮（侧栏收缩）。
+    // 最小化/最大化/关闭仍是系统覆盖层，颜色由渲染层按当前主题回写（window:titlebar-theme）。
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: TITLEBAR_FALLBACK_COLOR,
+      symbolColor: TITLEBAR_FALLBACK_SYMBOL,
+      height: TITLEBAR_HEIGHT
+    },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -492,7 +510,7 @@ function isReviewFolderName(name) {
   return name === REVIEW_FOLDER_NAME;
 }
 
-// 文件夹自身或任意祖先为回顾文件夹时，其内容属于回顾文件
+// 文件夹自身或任意祖先为日记文件夹时，其内容属于日记文件
 function isReviewFolderId(folderId) {
   let current = folderId
     ? folders.find((folder) => folder.id === folderId)
@@ -508,7 +526,7 @@ function isReviewFolderId(folderId) {
   return false;
 }
 
-// 回顾日期：YYYY-MM-DD，缺省时按创建时间归天。
+// 日记日期：YYYY-MM-DD，缺省时按创建时间归天。
 // isValidReviewDate 由 lib/date-utils 提供（主进程与渲染层/测试共用同一份规则）。
 
 function getNoteReviewDayKey(note) {
@@ -564,7 +582,7 @@ async function isExpectedInternalNoteWrite(filePath, key) {
 }
 
 // 扫描时跳过所有点目录（.git / .notice-note / 系统元数据等），
-// 只有回顾目录 .study_notice 单独放行，否则它会被当成内部目录而脱离回顾体系。
+// 只有日记目录 .study_notice 单独放行，否则它会被当成内部目录而脱离日记体系。
 function isInternalDirectory(name) {
   return shouldSkipScanEntry(name, true, REVIEW_FOLDER_NAME);
 }
@@ -777,7 +795,7 @@ async function saveClipboardImageForNote(noteId, payload) {
   };
 }
 
-// 错过的复习日只存在内存里的话，应用在渲染层 ack 前退出就永久丢失（config 已记
+// 错过的提醒日只存在内存里的话，应用在渲染层 ack 前退出就永久丢失（config 已记
 // missedReminderNoticeDate，当天也不会重算）。这里把待发汇总一起持久化。
 function normalizePendingMissedReminderNotice(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -818,23 +836,6 @@ async function loadConfig() {
     ? rawConfig
     : null;
   if (config) {
-    dailyReviewEnabled = config.dailyReviewEnabled !== false;
-    dailyReviewSelection = config.dailyReviewSelection
-      && typeof config.dailyReviewSelection === 'object'
-      ? {
-        date: config.dailyReviewSelection.date || null,
-        entryKey: config.dailyReviewSelection.entryKey || null
-      }
-      : { date: null, entryKey: null };
-    // 历史可能来自旧版（note:/file: 键），先原样载入，启动时由迁移函数归一到天级键
-    dailyReviewHistory = config.dailyReviewHistory
-      && typeof config.dailyReviewHistory === 'object'
-      && !Array.isArray(config.dailyReviewHistory)
-      ? config.dailyReviewHistory
-      : {};
-    dailyReviewOrder = Array.isArray(config.dailyReviewOrder)
-      ? [...new Set(config.dailyReviewOrder.filter((dayKey) => isValidReviewDate(dayKey)))]
-      : [];
     sidebarOrder = normalizeSidebarOrder(config.sidebarOrder);
     reviewDayOrder = normalizeReviewDayOrder(config.reviewDayOrder, isValidReviewDate);
     reviewDatePrefillDone = config.reviewDatePrefillDone === true;
@@ -842,22 +843,10 @@ async function loadConfig() {
       ? config.dayReminders.filter((item) => item && isValidReviewDate(item.date) && isValidReviewDate(item.dayKey))
       : [];
     dayRemindersMigrated = config.dayRemindersMigrated === true;
-    dayReviewLog = Array.isArray(config.dayReviewLog)
-      ? config.dayReviewLog.filter((item) =>
-        item && isValidReviewDate(item.dayKey) && typeof item.reviewedAt === 'string')
-      : [];
-    dailyReviewHandledDate = config.dailyReviewHandledDate || null;
     missedReminderNoticeDate = isValidReviewDate(config.missedReminderNoticeDate)
       ? config.missedReminderNoticeDate
       : null;
     pendingMissedReminderNotice = normalizePendingMissedReminderNotice(config.pendingMissedReminderNotice);
-    dailyReviewDeferred = config.dailyReviewDeferred
-      && typeof config.dailyReviewDeferred === 'object'
-      ? {
-        date: config.dailyReviewDeferred.date || null,
-        entryKey: config.dailyReviewDeferred.entryKey || null
-      }
-      : { date: null, entryKey: null };
     if (typeof config.notesPath === 'string' && config.notesPath) {
       // 兼容旧配置：如果路径指向 .json 文件，转换为同级 notes/ 目录
       if (config.notesPath.endsWith('.json')) {
@@ -878,18 +867,11 @@ async function loadConfig() {
       : [];
   } else {
     notesPath = getDefaultNotesPath();
-    dailyReviewEnabled = true;
-    dailyReviewSelection = { date: null, entryKey: null };
-    dailyReviewHistory = {};
-    dailyReviewOrder = [];
     sidebarOrder = { folders: [], notes: [], files: [] };
     reviewDayOrder = {};
-    dailyReviewHandledDate = null;
-    dailyReviewDeferred = { date: null, entryKey: null };
     reviewDatePrefillDone = false;
     dayReminders = [];
     dayRemindersMigrated = false;
-    dayReviewLog = [];
     missedReminderNoticeDate = null;
     pendingMissedReminderNotice = null;
     aiJudgeConfig = normalizeAiJudgeConfig({});
@@ -901,19 +883,11 @@ async function loadConfig() {
 async function saveConfig() {
   await atomicWriteJson(getConfigPath(), {
     notesPath: getNotesPath(),
-    dailyReviewEnabled,
-    dailyReviewSelection,
-    dailyReviewHistory,
-    dailyReviewOrder,
     sidebarOrder,
     reviewDayOrder,
-    dailyReviewHistoryVersion: 3,
-    dailyReviewHandledDate,
-    dailyReviewDeferred,
     reviewDatePrefillDone,
     dayReminders,
     dayRemindersMigrated,
-    dayReviewLog,
     missedReminderNoticeDate,
     pendingMissedReminderNotice,
     aiJudge: aiJudgeConfig,
@@ -1386,168 +1360,17 @@ async function testAiJudgeConnection() {
   return { ok: true, rating: result.rating, reason: result.reason, model: aiJudgeConfig.model };
 }
 
-// 每日回顾候选：以「天」为单位。
-// 两套调度并存（手动排期照推、自动选天照选），但还挂着未完成提醒的那套内容
-// 先走完提醒阶段，再进入自动回顾轮转——提醒负责「该看了」，回顾负责「再看一遍」。
-// 产品规则（已确认）：密码保护目录一律不参与每日自动回顾，
-// 即使本次会话已解锁也不参与，解锁状态变化不会让同一套内容时有时无。
-// 通知正文复用同一判定，避免把锁定目录的标题写进系统通知。
-function isProtectedFromDailyReview(folderId) {
+// 密码保护目录的内容不进提醒正文：即使本次会话已解锁，通知里也不能出现标题或文件名。
+// 提醒照常触发，只报数量，用户解锁后自己看。
+function isProtectedContent(folderId) {
   return Boolean(getLockedFolderForFolderId(folderId, new Set(), true));
 }
 
-function getDailyReviewCandidates() {
-  const isProtected = isProtectedFromDailyReview;
-  const pendingDayKeys = new Set(
-    dayReminders.filter((record) => !record.done).map((record) => record.dayKey)
-  );
-  const dayMap = new Map();
-
-  const ensureDay = (dayKey) => {
-    if (!dayMap.has(dayKey)) {
-      dayMap.set(dayKey, { key: `day:${dayKey}`, dayKey, notes: [], files: [] });
-    }
-    return dayMap.get(dayKey);
-  };
-
-  for (const note of notes) {
-    if (!note.isReviewFile || isProtected(note.folderId)) {
-      continue;
-    }
-    ensureDay(getNoteReviewDayKey(note)).notes.push(note);
-  }
-  for (const file of resourceFiles) {
-    if (!file.isReviewFile || !file.canOpen || isProtected(file.folderId)) {
-      continue;
-    }
-    ensureDay(getResourceReviewDayKey(file)).files.push(file);
-  }
-
-  return [...dayMap.values()]
-    .filter((day) => (day.notes.length + day.files.length) > 0)
-    .filter((day) => !pendingDayKeys.has(day.dayKey))
-    .sort((a, b) => a.dayKey.localeCompare(b.dayKey));
-}
-
-function updateDailyReviewSelection() {
-  const dayKeyOf = (note) => getNoteReviewDayKey(note);
-  const dayKeyOfFile = (file) => getResourceReviewDayKey(file);
-  for (const note of notes) {
-    note.isDailyReview = false;
-    note.dailyReviewLastReviewedAt = dailyReviewHistory[`day:${dayKeyOf(note)}`] || null;
-  }
-  for (const file of resourceFiles) {
-    file.isDailyReview = false;
-    file.dailyReviewLastReviewedAt = dailyReviewHistory[`day:${dayKeyOfFile(file)}`] || null;
-  }
-
-  const now = new Date();
-  const today = toLocalDateKey(now);
-  const isWeekend = now.getDay() === 0 || now.getDay() === 6;
-  const eligibleCandidates = dailyReviewEnabled ? getDailyReviewCandidates() : [];
-  const deferredDue = Boolean(dailyReviewDeferred.date) && dailyReviewDeferred.date <= today;
-  const candidates = !isWeekend || deferredDue ? eligibleCandidates : [];
-  let stateChanged = false;
-
-  // 候选池变化时顺手清掉手动顺序里已失效的天，避免数组越积越长、失效项挡住新内容。
-  // 挂着未完成提醒的天虽然暂时不在候选池里，但它的手动位置要留着——提醒结束后还要按原顺序推。
-  // 用 eligibleCandidates 而不是 candidates：周末不推，但不能因此把手动顺序清空。
-  const pendingReminderDayKeys = new Set(
-    dayReminders.filter((record) => !record.done).map((record) => record.dayKey)
-  );
-  const prunedOrder = pruneReviewOrder(dailyReviewOrder, eligibleCandidates, {
-    keep: [...pendingReminderDayKeys]
-  });
-  if (prunedOrder.length !== dailyReviewOrder.length) {
-    dailyReviewOrder = prunedOrder;
-    stateChanged = true;
-  }
-
-  let selected = null;
-
-  if (dailyReviewHandledDate !== today) {
-    selected = dailyReviewSelection.date === today
-      ? candidates.find((candidate) => candidate.key === dailyReviewSelection.entryKey)
-      : null;
-    if (!selected && deferredDue) {
-      selected = candidates.find((candidate) => candidate.key === dailyReviewDeferred.entryKey) || null;
-    }
-    if (!selected && candidates.length > 0) {
-      selected = sortReviewQueue(candidates, {
-        order: dailyReviewOrder,
-        history: dailyReviewHistory
-      })[0];
-    }
-  }
-
-  if (dailyReviewDeferred.date && dailyReviewDeferred.date <= today) {
-    dailyReviewDeferred = { date: null, entryKey: null };
-    stateChanged = true;
-  }
-
-  const nextSelection = selected
-    ? { date: today, entryKey: selected.key }
-    : { date: today, entryKey: null };
-  const changed = dailyReviewSelection.date !== nextSelection.date
-    || dailyReviewSelection.entryKey !== nextSelection.entryKey;
-  dailyReviewSelection = nextSelection;
-  if (selected) {
-    // 当天的一整套文件都标记为今日回顾
-    for (const note of selected.notes) {
-      note.isDailyReview = true;
-    }
-    for (const file of selected.files) {
-      file.isDailyReview = true;
-    }
-  }
-  return changed || stateChanged;
-}
-
-// 日历用的回顾事件：只包含用户真的点过「完成回顾」的记录，按时间升序
-function getDayReviewLog() {
-  return [...dayReviewLog].sort((a, b) =>
-    String(a.reviewedAt).localeCompare(String(b.reviewedAt)));
-}
-
-// 回顾面板要展示的「接下来的推送顺序」：手动顺序优先，其余按最久没看。
-// 只给渲染层看，不落盘；落盘的是 dailyReviewOrder。
-function getReviewQueue() {
-  const today = toLocalDateKey(new Date());
-  const selectedKey = dailyReviewSelection.date === today
-    ? dailyReviewSelection.entryKey
-    : null;
-  return sortReviewQueue(getDailyReviewCandidates(), {
-    order: dailyReviewOrder,
-    history: dailyReviewHistory
-  }).map((item) => {
-    const first = item.notes[0] || item.files[0] || null;
-    return {
-      dayKey: item.dayKey,
-      title: first?.title || first?.name || '未命名',
-      count: item.notes.length + item.files.length,
-      isToday: item.key === selectedKey
-    };
-  });
-}
-
 function getAppSettings() {
-  const selectedNote = notes.find((note) => note.isDailyReview);
-  const selectedFile = resourceFiles.find((file) => file.isDailyReview);
-  const dayTitle = selectedNote?.title || selectedFile?.name || null;
-  // 只有「今天」选中的那一套才算今日回顾日：应用跨天没重启时，
-  // dailyReviewSelection 里可能还是昨天那套，不能拿它当今天的回顾目标。
-  const todayEntryKey = dailyReviewSelection.date === toLocalDateKey(new Date())
-    ? dailyReviewSelection.entryKey
-    : null;
   return {
-    dailyReviewEnabled,
-    dailyReviewTitle: dayTitle,
-    dailyReviewDayKey: todayEntryKey || null,
-    reviewQueue: getReviewQueue(),
     sidebarOrder,
     reviewDayOrder,
-    dayReminders: listDayReminders(),
-    dayReviewLog: getDayReviewLog()
+    dayReminders: listDayReminders()
   };
 }
 
@@ -1576,7 +1399,6 @@ function createMobileNoteSummary(note) {
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,
     reminders: note.reminders,
-    isDailyReview: Boolean(note.isDailyReview),
     isReviewFile: Boolean(note.isReviewFile),
     reviewDate: isValidReviewDate(note.reviewDate) ? note.reviewDate : null,
     preview: plainContent.slice(0, 120)
@@ -1590,8 +1412,8 @@ function createMobileFolderSummary(folder, visibleNotes) {
     parentId: folder.parentId || null,
     path: getFolderPathParts(folder).join(' / '),
     isProtected: isFolderProtected(folder),
-    // 回顾文件夹（.study_notice）在 PC 侧边栏是隐藏的，手机端浏览同样要藏起来，
-    // 只供回顾/日历使用。下发标志让手机端能镜像这条可见性规则。
+    // 日记文件夹（.study_notice）在 PC 侧边栏是隐藏的，手机端浏览同样要藏起来，
+    // 只供日记/提醒使用。下发标志让手机端能镜像这条可见性规则。
     isReviewFolder: Boolean(folder.isReviewFolder),
     // 离线包永远是明文：手机端没有密码校验能力，不能谎报「已解锁」。
     isUnlocked: false,
@@ -1632,7 +1454,7 @@ async function createMobileExportSnapshot() {
         size: file.size,
         createdAt: file.createdAt,
         updatedAt: file.updatedAt,
-        // 回顾/日历只认 .study_notice 里的复习文件；资源也要带这个标志，手机端才能镜像 PC 候选范围。
+        // 日记/提醒只认 .study_notice 里的日记文件；资源也要带这个标志，手机端才能镜像 PC 候选范围。
         isReviewFile: Boolean(file.isReviewFile),
         localAssetPath: source
       };
@@ -1857,11 +1679,7 @@ async function buildSyncManifest() {
     })),
     assets: snapshot.assets,
     review: {
-      enabled: dailyReviewEnabled,
-      reminders: dayReminders,
-      history: dailyReviewHistory,
-      log: getDayReviewLog(),
-      order: dailyReviewOrder
+      reminders: dayReminders
     },
     memory: {
       cards: memoryCards,
@@ -1911,7 +1729,7 @@ function resolveSyncAsset(relPath) {
   return absolute;
 }
 
-// 手机回传：卡片调度 + 作答历史 + 回顾状态。合并只在这里跑一次，
+// 手机回传：卡片调度 + 作答历史 + 日记状态。合并只在这里跑一次，
 // 手机随后拉清单照单全收，两端不会各算各的。
 async function applySyncMerge(payload = {}) {
   await ensureMemoryCardsLoaded();
@@ -1936,28 +1754,6 @@ async function applySyncMerge(payload = {}) {
   }
   result.answers = answerMerge.stats;
 
-  const reviewPayload = payload.review && typeof payload.review === 'object' && !Array.isArray(payload.review)
-    ? payload.review
-    : {};
-  const historyMerge = mergeReviewHistory(dailyReviewHistory, reviewPayload.history);
-  const logMerge = mergeReviewLog(dayReviewLog, reviewPayload.log);
-  if (historyMerge.adoptedDayKeys.length > 0 || logMerge.stats.addedFromPhone > 0) {
-    dailyReviewHistory = historyMerge.history;
-    dayReviewLog = logMerge.log.slice(-DAY_REVIEW_LOG_LIMIT);
-    // 与 PC 端「完成回顾」同语义：完成过的套不占手动顺序位置
-    for (const dayKey of historyMerge.adoptedDayKeys) {
-      dailyReviewOrder = dailyReviewOrder.filter((key) => key !== dayKey);
-    }
-    updateDailyReviewSelection();
-    await saveConfig();
-    sendNotesChanged();
-    sendPdfFilesChanged();
-    sendDayRemindersChanged();
-  }
-  result.review = {
-    adoptedDays: historyMerge.adoptedDayKeys,
-    addedLog: logMerge.stats.addedFromPhone
-  };
   return result;
 }
 
@@ -2018,21 +1814,6 @@ function writeStreamChunk(stream, chunk) {
       resolve();
     });
   });
-}
-
-async function updateAppSettings(_event, input = {}) {
-  if (Object.hasOwn(input, 'dailyReviewEnabled')) {
-    dailyReviewEnabled = Boolean(input.dailyReviewEnabled);
-    if (!dailyReviewEnabled) {
-      dailyReviewSelection = { date: null, entryKey: null };
-    }
-    updateDailyReviewSelection();
-  }
-
-  await saveConfig();
-  sendNotesChanged();
-  sendPdfFilesChanged();
-  return getAppSettings();
 }
 
 function assertFolderPasswordChangeAllowed(folder, currentPassword) {
@@ -2131,7 +1912,7 @@ function sortNotesByCreatedAt() {
   notes.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
-// 回顾目录的收敛入口：迁移旧名 + 不存在时创建。
+// 日记目录的收敛入口：迁移旧名 + 不存在时创建。
 // 启动时调用，切换存储位置后同样调用（R4：以前只在启动做，切库后「+ 新建」会失败）。
 async function migrateReviewFolder() {
   const result = await ensureReviewFolder(getNotesPath(), {
@@ -2139,16 +1920,16 @@ async function migrateReviewFolder() {
     legacyFolderName: LEGACY_REVIEW_FOLDER_NAME
   });
   if (result.migrated) {
-    console.log('已迁移回顾文件夹:', LEGACY_REVIEW_FOLDER_NAME, '->', REVIEW_FOLDER_NAME);
+    console.log('已迁移日记文件夹:', LEGACY_REVIEW_FOLDER_NAME, '->', REVIEW_FOLDER_NAME);
   }
   if (result.created) {
-    console.log('已创建回顾文件夹:', result.reviewPath);
+    console.log('已创建日记文件夹:', result.reviewPath);
   }
   return result.migrated;
 }
 
-// 一次性迁移：回顾文件按文件名日期预填 reviewDate（让历史文件按命名意图归天）。
-// 此后新文件一律按创建时间归天，需要时可在界面手工改回顾日期。
+// 一次性迁移：日记文件按文件名日期预填 reviewDate（让历史文件按命名意图归天）。
+// 此后新文件一律按创建时间归天，需要时可在界面手工改日记日期。
 async function prefillReviewDatesFromFilename() {
   if (reviewDatePrefillDone) {
     return false;
@@ -2178,71 +1959,6 @@ async function prefillReviewDatesFromFilename() {
   }
   await saveConfig();
   return changed;
-}
-
-// 一次性迁移：回顾历史从「按文件」升级为「按天」（旧键 note:/file: 合并到 day:）
-async function migrateDailyReviewHistoryToDays() {
-  const hasLegacyKeys = Object.keys(dailyReviewHistory).some((key) => !key.startsWith('day:'));
-  const legacySelection = [dailyReviewSelection.entryKey, dailyReviewDeferred.entryKey]
-    .some((key) => typeof key === 'string' && key.startsWith('note:'));
-  if (!hasLegacyKeys && !legacySelection) {
-    return false;
-  }
-
-  const dayKeyOfLegacyKey = (key) => {
-    if (typeof key !== 'string') {
-      return null;
-    }
-    if (key.startsWith('note:')) {
-      const note = notes.find((item) => item.id === key.slice(5));
-      return note ? getNoteReviewDayKey(note) : null;
-    }
-    if (key.startsWith('file:')) {
-      const relativePath = key.slice(5);
-      const file = resourceFiles.find((item) => getNoteMetadataKey(item.path) === relativePath);
-      return file ? getResourceReviewDayKey(file) : null;
-    }
-    return null;
-  };
-
-  const nextHistory = {};
-  for (const [key, value] of Object.entries(dailyReviewHistory)) {
-    if (key.startsWith('day:')) {
-      nextHistory[key] = value;
-      continue;
-    }
-    const dayKey = dayKeyOfLegacyKey(key);
-    if (!dayKey) {
-      continue;
-    }
-    const dayHistoryKey = `day:${dayKey}`;
-    if (!nextHistory[dayHistoryKey] || String(value) > String(nextHistory[dayHistoryKey])) {
-      nextHistory[dayHistoryKey] = value;
-    }
-  }
-  dailyReviewHistory = nextHistory;
-
-  const migrateEntryKey = (key) => {
-    if (typeof key !== 'string' || !key) {
-      return null;
-    }
-    if (key.startsWith('day:')) {
-      return key;
-    }
-    const dayKey = dayKeyOfLegacyKey(key);
-    return dayKey ? `day:${dayKey}` : null;
-  };
-  dailyReviewSelection = {
-    date: dailyReviewSelection.date,
-    entryKey: migrateEntryKey(dailyReviewSelection.entryKey)
-  };
-  dailyReviewDeferred = {
-    date: dailyReviewDeferred.date,
-    entryKey: migrateEntryKey(dailyReviewDeferred.entryKey)
-  };
-
-  await saveConfig();
-  return true;
 }
 
 async function loadFolders() {
@@ -2314,7 +2030,7 @@ async function refreshAfterFolderStructureChange() {
 
 function assertMutableFolder(folder, action) {
   if (folder.isReviewFolder) {
-    throw new Error(`回顾目录「${folder.name}」不能${action}，否则其中的内容会脱离回顾体系`);
+    throw new Error(`日记目录「${folder.name}」不能${action}，否则其中的内容会脱离日记体系`);
   }
 }
 
@@ -2419,7 +2135,7 @@ async function deleteFolder(_event, folderId) {
   assertFolderAccessible(folderId);
   assertMutableFolder(folder, '删除');
 
-  // 先把整棵子树算出来：删除父目录同样会连带删掉回顾目录，必须提前拦住（R10）。
+  // 先把整棵子树算出来：删除父目录同样会连带删掉日记目录，必须提前拦住（R10）。
   const deletedFolderIds = new Set([folderId]);
   let foundChild = true;
   while (foundChild) {
@@ -2432,7 +2148,7 @@ async function deleteFolder(_event, folderId) {
     }
   }
   if (folders.some((item) => deletedFolderIds.has(item.id) && item.isReviewFolder)) {
-    throw new Error('不能删除包含回顾目录的文件夹，否则其中的内容会脱离回顾体系');
+    throw new Error('不能删除包含日记目录的文件夹，否则其中的内容会脱离日记体系');
   }
 
   const folderPath = getFolderPath(folderId);
@@ -2455,9 +2171,6 @@ async function deleteFolder(_event, folderId) {
     await saveNote(note);
   }
 
-  if (updateDailyReviewSelection()) {
-    await saveConfig();
-  }
   sendFoldersChanged();
   await refreshAfterFolderStructureChange();
   return folders;
@@ -2679,9 +2392,6 @@ async function performLoadNotes() {
   }
 
   sortNotesByCreatedAt();
-  if (updateDailyReviewSelection()) {
-    await saveConfig();
-  }
   cleanupUnlockedFolders();
 }
 
@@ -3053,9 +2763,6 @@ async function deleteResourceFile(_event, fileId) {
   deleteResourceMetadata(file.path);
   await saveResourceMetadata();
   await loadPdfFiles();
-  if (updateDailyReviewSelection()) {
-    await saveConfig();
-  }
   sendPdfFilesChanged();
   return resourceFiles;
 }
@@ -3098,113 +2805,8 @@ async function moveResourceFile(_event, fileId, targetFolderId) {
     throw error;
   }
   await loadPdfFiles();
-  if (updateDailyReviewSelection()) {
-    await saveConfig();
-  }
   sendPdfFilesChanged();
   return resourceFiles;
-}
-
-// 回顾操作按「天」进行：entry 为 { type: 'day', dayKey }
-function resolveDailyReviewTarget(entry) {
-  if (entry?.type !== 'day' || !isValidReviewDate(entry.dayKey)) {
-    return null;
-  }
-  const dayNotes = notes.filter((note) => note.isReviewFile && getNoteReviewDayKey(note) === entry.dayKey);
-  const dayFiles = resourceFiles.filter((file) => file.isReviewFile && getResourceReviewDayKey(file) === entry.dayKey);
-  if (dayNotes.length === 0 && dayFiles.length === 0) {
-    return null;
-  }
-  return {
-    key: `day:${entry.dayKey}`,
-    dayKey: entry.dayKey,
-    notes: dayNotes,
-    files: dayFiles,
-    folderId: (dayNotes[0] || dayFiles[0]).folderId
-  };
-}
-
-async function handleDailyReview(_event, entry, action) {
-  if (!['complete', 'defer'].includes(action)) {
-    throw new Error('未知的回顾操作');
-  }
-  const resolved = resolveDailyReviewTarget(entry);
-  if (!resolved) {
-    throw new Error('这一天没有可回顾的内容');
-  }
-  assertFolderAccessible(resolved.folderId);
-  const today = toLocalDateKey(new Date());
-  // 「完成回顾」允许对回顾面板里任意一天操作（补上闭环：以前不点完成就会一直推同一套）；
-  // 「明天再看」仍然只针对今日自动选中的那一套，因为它依赖 selection 状态。
-  const isTodaysSelection = dailyReviewSelection.date === today
-    && dailyReviewSelection.entryKey === resolved.key;
-  if (action === 'defer' && !isTodaysSelection) {
-    throw new Error('只有今日自动选中的内容可以「明天再看」');
-  }
-
-  let lastReviewedAt = dailyReviewHistory[resolved.key] || null;
-  let deferredUntil = null;
-  if (action === 'complete') {
-    lastReviewedAt = new Date().toISOString();
-    dailyReviewHistory[resolved.key] = lastReviewedAt;
-    // 完成过的套不占手动位置：否则排在队首的那套会被一直推回来。
-    dailyReviewOrder = dailyReviewOrder.filter((key) => key !== resolved.dayKey);
-    // 只有用户真的完成回顾才记一条事件；提醒触发/过期结算只写排序锚点，不进日志
-    dayReviewLog.push({
-      id: randomUUID(),
-      dayKey: resolved.dayKey,
-      reviewedAt: lastReviewedAt
-    });
-    if (dayReviewLog.length > DAY_REVIEW_LOG_LIMIT) {
-      dayReviewLog = dayReviewLog.slice(-DAY_REVIEW_LOG_LIMIT);
-    }
-  } else {
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    deferredUntil = toLocalDateKey(tomorrow);
-    dailyReviewDeferred = { date: deferredUntil, entryKey: resolved.key };
-  }
-
-  // 补看历史某一天不应把「今天已处理」也一起记上，否则今天该推的那套会被跳过。
-  if (isTodaysSelection) {
-    dailyReviewHandledDate = today;
-    dailyReviewSelection = { date: today, entryKey: null };
-  }
-  updateDailyReviewSelection();
-  await saveConfig();
-  sendNotesChanged();
-  sendPdfFilesChanged();
-  sendDayRemindersChanged();
-  return { action, lastReviewedAt, deferredUntil, dayKey: resolved.dayKey };
-}
-
-// 调整回顾顺序：以「当前完整顺序」为基准移动一条，再整体固化到 dailyReviewOrder。
-// 只记住被移动的那一条、其余让它退回算法顺序的话，界面看起来会跳位。
-async function reorderDailyReview(_event, dayKey, action) {
-  if (!isValidReviewDate(dayKey)) {
-    throw new Error('回顾日期格式无效');
-  }
-  if (!['top', 'up', 'down'].includes(action)) {
-    throw new Error('未知的排序操作');
-  }
-  const ordered = sortReviewQueue(getDailyReviewCandidates(), {
-    order: dailyReviewOrder,
-    history: dailyReviewHistory
-  }).map((item) => item.dayKey);
-  const next = moveInQueue(ordered, dayKey, action);
-  if (!next) {
-    throw new Error('这一套不在回顾队列里');
-  }
-  dailyReviewOrder = next;
-  // 顺序变了就按新顺序重选今天这一套；今天已完成回顾时 updateDailyReviewSelection 内部会跳过。
-  if (dailyReviewHandledDate !== toLocalDateKey(new Date())) {
-    dailyReviewSelection = { date: null, entryKey: null };
-  }
-  updateDailyReviewSelection();
-  await saveConfig();
-  sendNotesChanged();
-  sendPdfFilesChanged();
-  return getAppSettings();
 }
 
 // 侧边栏三组（目录 / 笔记 / 资源文件）各自的「当前完整顺序」。
@@ -3215,14 +2817,9 @@ function getSidebarOrderBase(kind) {
   }
   if (kind === 'notes') {
     const sorted = [...notes].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    // 稳定排序：今日回顾置顶，其余保持创建时间倒序。
-    sorted.sort((a, b) => Number(Boolean(b.isDailyReview)) - Number(Boolean(a.isDailyReview)));
     return sorted.map((note) => note.id);
   }
-  const sorted = [...resourceFiles].sort((a, b) => (
-    Number(Boolean(b.isDailyReview)) - Number(Boolean(a.isDailyReview))
-  ));
-  return sorted.map((file) => file.id);
+  return resourceFiles.map((file) => file.id);
 }
 
 // 把某一条拖到另一条的前/后：以「当前完整顺序」为基准移动后整体固化，
@@ -3254,7 +2851,7 @@ async function reorderSidebar(_event, kind, dragId, targetId, position) {
   return { sidebarOrder };
 }
 
-// 回顾面板某一天的默认顺序：笔记（最近修改在前）+ 资源文件，与渲染层一致。
+// 日记面板某一天的默认顺序：笔记（最近修改在前）+ 资源文件，与渲染层一致。
 // 口径必须和面板看到的一致（用可见性过滤，而不是「回顾池」那套排除密码目录的规则），
 // 否则解锁后的受保护目录里的文件能看见却拖不动。
 function getReviewDayOrderBase(dayKey) {
@@ -3268,7 +2865,7 @@ function getReviewDayOrderBase(dayKey) {
   return buildDefaultReviewDayOrder(dayNotes, dayFiles);
 }
 
-// 回顾面板里把当天某个文件拖到另一个文件的前/后。
+// 日记面板里把当天某个文件拖到另一个文件的前/后。
 // 与侧边栏排序同一套做法：以「当前完整顺序」为基准移动后整体固化，
 // 保证界面看到的顺序和落盘的一致。
 async function reorderReviewDayFile(_event, dayKey, dragKey, targetKey, position) {
@@ -3319,7 +2916,7 @@ async function restoreReviewState(snapshot, error) {
   noteMetadata = snapshot.noteMetadata;
   resourceMetadata = snapshot.resourceMetadata;
   await Promise.allSettled([saveNoteMetadata(), saveResourceMetadata()]);
-  throw new Error(`保存回顾设置失败，已回滚：${error.message}`, { cause: error });
+  throw new Error(`保存日记设置失败，已回滚：${error.message}`, { cause: error });
 }
 
 async function persistReviewMetadata(entry, target, filePath) {
@@ -3333,13 +2930,13 @@ async function persistReviewMetadata(entry, target, filePath) {
   }
 }
 
-// 设置文件的回顾日期（归天）；传 null 恢复为按创建时间归天
+// 设置文件的日记日期（归天）；传 null 恢复为按创建时间归天
 async function setReviewDate(_event, entry, reviewDate) {
   if (!entry || !['note', 'file'].includes(entry.type)) {
-    throw new Error('只能设置笔记的回顾日期');
+    throw new Error('只能设置笔记的日记日期');
   }
   if (reviewDate !== null && !isValidReviewDate(reviewDate)) {
-    throw new Error('回顾日期格式无效');
+    throw new Error('日记日期格式无效');
   }
 
   let target;
@@ -3366,9 +2963,6 @@ async function setReviewDate(_event, entry, reviewDate) {
     await persistReviewMetadata(entry, target, filePath);
   } catch (error) {
     await restoreReviewState(snapshot, error);
-  }
-  if (updateDailyReviewSelection()) {
-    await saveConfig();
   }
   sendNotesChanged();
   sendPdfFilesChanged();
@@ -3455,9 +3049,6 @@ function schedulePdfReload(changedRelativePath = null) {
     pendingNoteLoad
       .then(() => loadPdfFiles())
       .then(async () => {
-        if (updateDailyReviewSelection()) {
-          await saveConfig();
-        }
         sendPdfFilesChanged();
         sendNotesChanged();
       })
@@ -3700,19 +3291,18 @@ function sendReminderFired(payload) {
   mainWindow.webContents.send('reminder:fired', payload);
 }
 
-// 点击系统通知 / 通知中心条目后，把回顾面板定位到这一套内容所属的那一天
+// 点击系统通知 / 通知中心条目后，把日记面板定位到这一套内容所属的那一天
 function sendDayReminderOpen(dayKey) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('day-reminder:open', dayKey);
   }
 }
 
-// 天级提醒 / 回顾日志有变动时同步给渲染层（回顾面板 chips、日历 Tab 都读 appSettings）
+// 天级提醒有变动时同步给渲染层（日记面板 chips、提醒日历都读 appSettings）
 function sendDayRemindersChanged() {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('day-reminders:changed', {
-      dayReminders: listDayReminders(),
-      dayReviewLog: getDayReviewLog()
+      dayReminders: listDayReminders()
     });
   }
 }
@@ -3818,7 +3408,7 @@ async function upsertNote(_event, input) {
     }
   }
   sortNotesByCreatedAt();
-  if (updateDailyReviewSelection() || sidebarOrderChanged) {
+  if (sidebarOrderChanged) {
     await saveConfig();
   }
   scheduleReminderCheck();
@@ -3898,9 +3488,6 @@ async function deleteNote(_event, noteId) {
   }
 
   sortNotesByCreatedAt();
-  if (updateDailyReviewSelection()) {
-    await saveConfig();
-  }
   scheduleReminderCheck();
   sendNotesChanged();
   return notes;
@@ -3927,15 +3514,10 @@ async function useNotesPath(nextPath) {
     noteMetadata,
     resourceMetadata: structuredClone(resourceMetadata),
     folderMetadata,
-    dailyReviewSelection,
-    dailyReviewHistory,
     sidebarOrder: { ...sidebarOrder },
     reviewDayOrder: { ...reviewDayOrder },
-    dailyReviewHandledDate,
-    dailyReviewDeferred,
     dayReminders: dayReminders.map((item) => ({ ...item })),
     dayRemindersMigrated,
-    dayReviewLog: dayReviewLog.map((item) => ({ ...item })),
     missedReminderNoticeDate,
     pendingMissedReminderNotice: pendingMissedReminderNotice
       ? { ...pendingMissedReminderNotice, dayKeys: [...pendingMissedReminderNotice.dayKeys] }
@@ -3950,17 +3532,11 @@ async function useNotesPath(nextPath) {
   };
   notesPath = nextPath;
   unlockedFolderIds.clear();
-  // 提醒与回顾记录按库隔离：切换到一个新库不应沿用旧库的复习日、日志与历史。
+  // 提醒记录按库隔离：切换到一个新库不应沿用旧库的提醒日。
   dayReminders = [];
   dayRemindersMigrated = false;
-  dayReviewLog = [];
-  dailyReviewSelection = { date: null, entryKey: null };
-  dailyReviewHistory = {};
   sidebarOrder = { folders: [], notes: [], files: [] };
   reviewDayOrder = {};
-  dailyReviewOrder = [];
-  dailyReviewHandledDate = null;
-  dailyReviewDeferred = { date: null, entryKey: null };
   missedReminderNoticeDate = null;
   pendingMissedReminderNotice = null;
   // 记忆卡按库隔离：新库从空牌组和默认参数开始，读盘在 loadNotes() 之后。
@@ -3972,7 +3548,7 @@ async function useNotesPath(nextPath) {
   memoryAnswersLoadedPath = null;
   lastMemoryJudge = null;
   try {
-    // R4：切换存储位置后同样要确保回顾目录存在，否则回顾面板「+ 新建」会一直失败到重启。
+    // R4：切换存储位置后同样要确保日记目录存在，否则日记面板「+ 新建」会一直失败到重启。
     await migrateReviewFolder();
     await loadNotes();
     await loadMemoryCards();
@@ -3980,7 +3556,6 @@ async function useNotesPath(nextPath) {
     sendMemoryChanged();
     // 新库可能带着旧版 note.reminders，切换后按同一规则迁移一次。
     await migrateRemindersToDays();
-    updateDailyReviewSelection();
     await saveConfig();
   } catch (error) {
     notesPath = previousState.notesPath;
@@ -3994,15 +3569,10 @@ async function useNotesPath(nextPath) {
     // 切换失败时若不恢复，之后任何一次保存都会把新目录的数据写回旧目录。
     resourceMetadata = previousState.resourceMetadata;
     folderMetadata = previousState.folderMetadata;
-    dailyReviewSelection = previousState.dailyReviewSelection;
-    dailyReviewHistory = previousState.dailyReviewHistory;
     sidebarOrder = previousState.sidebarOrder;
     reviewDayOrder = previousState.reviewDayOrder;
-    dailyReviewHandledDate = previousState.dailyReviewHandledDate;
-    dailyReviewDeferred = previousState.dailyReviewDeferred;
     dayReminders = previousState.dayReminders;
     dayRemindersMigrated = previousState.dayRemindersMigrated;
-    dayReviewLog = previousState.dayReviewLog;
     missedReminderNoticeDate = previousState.missedReminderNoticeDate;
     pendingMissedReminderNotice = previousState.pendingMissedReminderNotice;
     memoryCards = previousState.memoryCards;
@@ -4071,8 +3641,7 @@ async function insertImageForNote(_event, payload) {
 }
 
 // ---------- 天级提醒 ----------
-// 一条记录 = 「dayKey 那一天的整套内容」在「date 这个复习日」提醒一次。
-// 与每日自动回顾是两套独立调度（各自推送，互不抢占），只共享 dailyReviewHistory 作为「最近看过」依据。
+// 一条记录 = 「dayKey 那一天的日记」在「date 这个提醒日」提醒一次。
 // 旧版 note.reminders[] 只在一次性迁移时读取，之后不再参与任何调度。
 
 function formatDayKeyShort(dayKey) {
@@ -4087,7 +3656,7 @@ function getDayReminderDueTime(record) {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-// 一次性迁移：把旧的单篇提醒按「内容天 + 复习日」归并成天级记录，保留已触发状态避免重复弹
+// 一次性迁移：把旧的单篇提醒按「内容天 + 提醒日」归并成天级记录，保留已触发状态避免重复弹
 async function migrateRemindersToDays() {
   if (dayRemindersMigrated) {
     return false;
@@ -4138,7 +3707,6 @@ function listDayReminders(dayKey = null) {
 
 // 天级提醒变化会改变自动回顾候选池，统一在这里重算选中态并同步渲染层
 async function syncDayReminderChange() {
-  updateDailyReviewSelection();
   await saveConfig();
   scheduleReminderCheck();
   sendNotesChanged();
@@ -4162,7 +3730,7 @@ async function addDayReminder(_event, dayKey, date) {
   }
   // UI 的 min 只是提示，IPC 是唯一可信边界：不允许排到今天之前。
   if (date < toLocalDateKey(new Date())) {
-    throw new Error('复习日不能早于今天');
+    throw new Error('提醒日不能早于今天');
   }
   if (!dayReminders.some((item) => item.dayKey === dayKey && item.date === date)) {
     dayReminders.push(makeDayReminder(dayKey, date));
@@ -4181,14 +3749,14 @@ async function removeDayReminder(_event, id) {
   return listDayReminders(target.dayKey);
 }
 
-// 改复习日：只动日期，时刻沿用默认档；等价于「先删掉这条、再排到新日期」，
+// 改提醒日：只动日期，时刻沿用默认档；等价于「先删掉这条、再排到新日期」，
 // 但保留原 id，界面上的行不会跳成另一条记录。
 async function updateDayReminderDate(_event, id, date) {
   if (!isValidReviewDate(date)) {
     throw new Error('提醒日期格式无效');
   }
   if (date < toLocalDateKey(new Date())) {
-    throw new Error('复习日不能早于今天');
+    throw new Error('提醒日不能早于今天');
   }
   const target = dayReminders.find((item) => item.id === id);
   if (!target) {
@@ -4212,32 +3780,10 @@ async function updateDayReminderDate(_event, id, date) {
   return listDayReminders();
 }
 
-// 「第 2/3/7/15/30 天」是天级复习日，不跳周末（与已下线的旧按笔记提醒不同）。
-// 今天算第 1 天，所以偏移是 1/2/6/14/29；到点当天 09:30 触发。
-function getAutoReminderDates() {
-  const today = new Date();
-  return [...new Set(
-    AUTO_REMINDER_DAY_OFFSETS.map((offset) => toLocalDateKey(addDays(today, offset)))
-  )];
-}
-
-async function autoScheduleDayReminders(_event, dayKey) {
-  if (!isValidReviewDate(dayKey)) {
-    throw new Error('回顾日期格式无效');
-  }
-  for (const date of getAutoReminderDates()) {
-    if (!dayReminders.some((item) => item.dayKey === dayKey && item.date === date)) {
-      dayReminders.push(makeDayReminder(dayKey, date));
-    }
-  }
-  await syncDayReminderChange();
-  return listDayReminders(dayKey);
-}
-
-// 某一天那一整套内容（回顾文件夹内的笔记 + 可打开资源）。
+// 某一天那一整套内容（日记文件夹内的笔记 + 可打开资源）。
 // includeProtected=false 用于系统通知：锁定目录的文件名/标题绝不外泄。
 function getReviewDayContent(dayKey, { includeProtected = false } = {}) {
-  const accessible = (item) => includeProtected || !isProtectedFromDailyReview(item.folderId);
+  const accessible = (item) => includeProtected || !isProtectedContent(item.folderId);
   const dayNotes = notes.filter((note) =>
     note.isReviewFile && getNoteReviewDayKey(note) === dayKey && accessible(note));
   const dayFiles = resourceFiles.filter((file) =>
@@ -4260,14 +3806,10 @@ function getPendingDayReminders() {
 async function markDayReminderFired(record) {
   record.done = true;
   record.firedAt = new Date().toISOString();
-  // 一次整套内容的接触，按天写回顾历史，避免隔天又被当成「从未看过」而重复推
-  dailyReviewHistory[`day:${record.dayKey}`] = record.firedAt;
 }
 
 /**
- * 结算已经过期的天级提醒：复习日已过却没触发（当天应用没开），补记为已完成。
- * 这里刻意不写 dailyReviewHistory 锚点——应用没运行 ≠ 用户看过，
- * 写锚点会把错过的内容在自动回顾排序里往后推，等于假装复习过了。
+ * 结算已经过期的天级提醒：提醒日已过却没触发（当天应用没开），补记为已完成。
  * 改为补一条汇总通知（通知中心 + 系统通知），按本地日期去重。
  */
 async function settleExpiredReminders() {
@@ -4306,7 +3848,6 @@ async function settleExpiredReminders() {
   if (pendingMissedReminderNotice) {
     sendReminderFired(buildMissedReminderPayload(pendingMissedReminderNotice));
   }
-  updateDailyReviewSelection();
   await saveConfig();
   sendNotesChanged();
   sendDayRemindersChanged();
@@ -4321,8 +3862,8 @@ function buildMissedReminderPayload(notice) {
     dayReminderId: null,
     dayKey: notice.dayKeys[0] || notice.date,
     date: notice.date,
-    title: '错过的复习日',
-    body: `应用未运行期间有 ${count} 个复习日已过期，可到回顾面板补看。`,
+    title: '错过的提醒',
+    body: `应用未运行期间有 ${count} 个提醒已过期，可到日记面板补看。`,
     count,
     missed: true
   };
@@ -4367,7 +3908,7 @@ async function fireDueReminders() {
     const all = getReviewDayContent(record.dayKey, { includeProtected: true });
     const visibleCount = visible.dayNotes.length + visible.dayFiles.length;
     const allCount = all.dayNotes.length + all.dayFiles.length;
-    const { decision, notice } = buildDayReminderNotice({
+    const { notice } = buildDayReminderNotice({
       dayReminderId: record.id,
       dayKey: record.dayKey,
       date: record.date,
@@ -4384,7 +3925,7 @@ async function fireDueReminders() {
       sendReminderFired(notice);
       if (Notification.isSupported()) {
         const notification = new Notification({
-          title: `复习提醒：${notice.title}`,
+          title: `提醒：${notice.title}`,
           body: notice.body
         });
         notification.on('click', () => {
@@ -4395,18 +3936,12 @@ async function fireDueReminders() {
       }
     }
 
-    if (decision.markAsReviewed) {
-      // 提醒真的发过了，写「最近看过」锚点，避免隔天又推同一套。
-      await markDayReminderFired(record);
-    } else {
-      // 内容已删空：只结算，绝不写锚点（没提醒过就不算看过）。
-      record.done = true;
-      record.firedAt = new Date().toISOString();
-    }
+    // 发过通知也好、内容已删空也好，这条提醒都到此为止：
+    // 只结算自己，不写任何「看过」状态（看没看由日记本身决定）。
+    await markDayReminderFired(record);
   }
 
-  const dailyReviewChanged = updateDailyReviewSelection();
-  if (dueItems.length > 0 || dailyReviewChanged) {
+  if (dueItems.length > 0) {
     await saveConfig();
     sendNotesChanged();
     sendPdfFilesChanged();
@@ -4528,8 +4063,7 @@ app.whenReady().then(async () => {
   await loadMemoryCards();
   await loadMemoryAnswers();
   await prefillReviewDatesFromFilename();
-  await migrateDailyReviewHistoryToDays();
-  // 旧的单篇提醒按「内容天 + 复习日」归并成天级记录，之后一律以 dayReminders 为准。
+  // 旧的单篇提醒按「内容天 + 提醒日」归并成天级记录，之后一律以 dayReminders 为准。
   await migrateRemindersToDays();
   // 启动时先结算过期提醒，保证渲染进程第一次拉列表时状态就是对的。
   await settleExpiredReminders();
@@ -4547,6 +4081,7 @@ app.whenReady().then(async () => {
     ipcMain,
     clipboard,
     shell,
+    applyTitleBarOverlay,
     nativeImage: require('electron').nativeImage,
     fs,
     path,
@@ -4609,21 +4144,17 @@ app.whenReady().then(async () => {
     chooseNotesPath,
     resetNotesPath,
     getAppSettings,
-    updateAppSettings,
     exportMobilePackage,
     copyLibraryEntryPath,
     showLibraryEntryInFolder,
     openLibraryEntry,
     openExternalUrl,
-    handleDailyReview,
-    reorderDailyReview,
     reorderSidebar,
     reorderReviewDayFile,
     setReviewDate,
     addDayReminder,
     updateDayReminderDate,
     removeDayReminder,
-    autoScheduleDayReminders,
     insertImageForNote,
     saveClipboardImageForNote,
     downloadRemoteImage,
@@ -4663,6 +4194,7 @@ app.whenReady().then(async () => {
   registerLibraryIpc(ipcContext);
   registerMemoryIpc(ipcContext);
   registerSyncIpc(ipcContext);
+  registerWindowIpc(ipcContext);
 
   Menu.setApplicationMenu(null);
   // 渲染层 boot 完成后主动拉取待发通知，成功后 ack 清空；主进程不再靠

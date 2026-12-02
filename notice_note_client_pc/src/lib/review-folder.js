@@ -1,4 +1,4 @@
-// 回顾目录的收敛入口：迁移旧名 + 不存在时创建。
+// 日记目录的收敛入口：迁移旧名 + 不存在时创建。
 // 抽成 lib 模块是为了「启动时」和「切换存储位置后」走同一份逻辑，也便于用临时目录做行为测试。
 const fs = require('node:fs/promises');
 const path = require('node:path');

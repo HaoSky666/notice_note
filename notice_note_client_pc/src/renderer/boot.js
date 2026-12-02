@@ -316,7 +316,7 @@ async function boot() {
     addReminderNotification(reminder);
   });
 
-  // R2：启动时结算出的「错过的复习日」不靠主进程抢在页面加载前 send，
+  // R2：启动时结算出的「错过的提醒」不靠主进程抢在页面加载前 send，
   // 而是订阅就绪后主动拉取；写入通知中心成功再 ack 清空，失败则下次启动仍能补。
   window.noticeNote.takePendingReminders?.()
     .then(async (notices) => {
@@ -330,7 +330,7 @@ async function boot() {
     })
     .catch((error) => window.showErrorToast?.(error, "读取待发提醒失败"));
 
-  // 系统通知点击后：切到回顾模式并定位到这一套内容所属的那一天
+  // 系统通知点击后：切到日记模式并定位到这一天
   window.noticeNote.onDayReminderOpen((dayKey) => {
     if (!dayKey) {
       return;
@@ -339,12 +339,11 @@ async function boot() {
     selectReviewDay(dayKey);
   });
 
-  // 天级提醒 / 回顾历史有变动时，同步刷新回顾面板与日历
+  // 天级提醒有变动时，同步刷新日记面板与提醒日历
   window.noticeNote.onDayRemindersChanged((data) => {
     appSettings = {
       ...(appSettings || {}),
-      dayReminders: Array.isArray(data?.dayReminders) ? data.dayReminders : [],
-      dayReviewLog: Array.isArray(data?.dayReviewLog) ? data.dayReviewLog : []
+      dayReminders: Array.isArray(data?.dayReminders) ? data.dayReminders : []
     };
     renderNoteList();
   });
@@ -481,19 +480,6 @@ themePickerTabs.forEach((tab) => {
     renderThemePickerGrid();
   });
 });
-dailyReviewEnabledInput.addEventListener("change", () => {
-  dailyReviewEnabledInput.disabled = true;
-  window.noticeNote
-    .updateSettings({ dailyReviewEnabled: dailyReviewEnabledInput.checked })
-    .then((settings) => {
-      appSettings = settings;
-      renderSettings();
-    })
-    .catch((error) => window.showErrorToast?.(error, "操作失败"))
-    .finally(() => {
-      dailyReviewEnabledInput.disabled = false;
-    });
-});
 chooseStorageButton.addEventListener("click", async () => {
   chooseStorageButton.disabled = true;
   try {
@@ -530,12 +516,8 @@ showAllFilesButton.addEventListener("click", () => {
   closeMemoryView();
   openFolderWithAccessCheck(null).catch((error) => window.showErrorToast?.(error, "操作失败"));
 });
-showReminderCalendarButton.addEventListener("click", () => {
-  closeMemoryView();
-  setSidebarViewMode("calendar");
-});
 showDailyReviewButton.addEventListener("click", () => {
-  // 回顾现在是主工作区的全宽浏览器；按钮负责打开/激活它
+  // 日记面板在侧边栏；按钮负责打开/激活它
   closeMemoryView();
   activateReviewBrowser();
 });
@@ -578,7 +560,7 @@ document.addEventListener("click", (e) => {
       ?.setAttribute("aria-expanded", "false");
   }
 });
-// 旧版「按单篇笔记提醒」配置弹窗已移除，提醒统一在回顾面板按天设置。
+// 旧版「按单篇笔记提醒」配置弹窗已移除，提醒统一在日记面板按天设置。
 deleteNoteButton.addEventListener("click", () => {
   deleteActiveNote().catch((error) => {
     console.error("删除笔记失败:", error);
@@ -671,14 +653,8 @@ viewerSearchInput.addEventListener("keydown", (event) => {
 viewerSearchPrevious.addEventListener("click", () => moveViewerSearch(-1));
 viewerSearchNext.addEventListener("click", () => moveViewerSearch(1));
 viewerSearchClose.addEventListener("click", closeViewerSearch);
-deferDailyReviewButton.addEventListener("click", () => {
-  handleActiveDailyReview("defer").catch((error) => window.showErrorToast?.(error, "操作失败"));
-});
-completeDailyReviewButton.addEventListener("click", () => {
-  handleActiveDailyReview("complete").catch((error) => window.showErrorToast?.(error, "操作失败"));
-});
 document.addEventListener("keydown", (event) => {
-  // 回顾浏览器激活时，左右键按天翻页
+  // 日记面板激活时，左右键按天翻页
   if (
     (event.ctrlKey || event.metaKey) &&
     event.key.toLocaleLowerCase("en-US") === "s"
@@ -720,9 +696,6 @@ notificationPanel.addEventListener("click", (event) => {
 toggleSidebarButton.addEventListener("click", () => {
   setSidebarCollapsed(!sidebar.classList.contains("is-collapsed"));
 });
-showSidebarButton.addEventListener("click", () => {
-  setSidebarCollapsed(false);
-});
 // Right-click context menu on note list
 noteList.addEventListener("contextmenu", (e) => {
   e.preventDefault();
@@ -732,7 +705,7 @@ noteList.addEventListener("contextmenu", (e) => {
     return;
   }
   // 空白区的菜单只有「在当前文件夹里新建」。
-  // 日历是格子、回顾是聚合视图，都没有这个落点，点了会建到别处去，所以不弹。
+  // 提醒是格子、日记是聚合视图，都没有这个落点，点了会建到别处去，所以不弹。
   if (sidebarViewMode !== "all") {
     return;
   }

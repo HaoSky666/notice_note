@@ -1,6 +1,6 @@
-// 回顾侧边栏面板：月历导航 + 当天文件 + 当天操作
-// 所有回顾功能都在侧边栏（与「日历」模式一致）；主工作区照常显示文件，
-// 点侧边栏里的回顾文件即在主工作区打开。
+// 日记侧边栏面板：月历导航 + 当天文件 + 当天提醒
+// 所有日记功能都在侧边栏（与「提醒」模式一致）；主工作区照常显示文件，
+// 点侧边栏里的日记文件即在主工作区打开。
 // 注意：本文件为经典脚本，顶层 const/let 处于页面全局词法环境，跨文件共享；请勿重复声明同名标识符。
 
 const reviewBrowserState = {
@@ -8,7 +8,7 @@ const reviewBrowserState = {
   dayKey: null // 当前查看的日期
 };
 
-// 归天口径收敛到 day-index.js，日历与回顾面板共用同一份实现。
+// 归天口径收敛到 day-index.js，提醒日历与日记面板共用同一份实现。
 function getNoteReviewDayKey(note) {
   return getDayKeyOfEntry(note);
 }
@@ -17,7 +17,7 @@ function getFileReviewDayKey(file) {
   return getDayKeyOfEntry(file);
 }
 
-// 回顾文件按天分组（升序），数据来自共享 dayIndex。
+// 日记文件按天分组（升序），数据来自共享 dayIndex。
 function getReviewDayMap() {
   return toReviewDayMap(buildDayIndex({ notes, resourceFiles }));
 }
@@ -46,17 +46,16 @@ function getReviewFolderId() {
   return folders.find((folder) => folder.isReviewFolder)?.id || null;
 }
 
-// 打开回顾（侧边栏模式：只切侧边栏，主工作区不动）
-// 每次打开都回到今天，不再跟随「今日回顾」自动选中的那一天
+// 打开日记（侧边栏模式：只切侧边栏，主工作区不动）
+// 每次打开都回到今天
 function activateReviewBrowser() {
   resetReviewBrowserToToday();
   setSidebarViewMode("reminder");
-  // 应用跨天没重启时 appSettings.dailyReviewDayKey 可能还停在昨天，
-  // 打开面板补拉一次，避免「完成回顾」主按钮挂到错的日子上。
+  // 提醒是别的入口改的，打开面板补拉一次，避免 chips 停在旧数据上。
   refreshAppSettingsAndRender();
 }
 
-// 把回顾面板定位到今天（空白日也停住，方便直接新建）
+// 把日记面板定位到今天（空白日也停住，方便直接新建）
 function resetReviewBrowserToToday() {
   const today = new Date();
   reviewBrowserState.dayKey = toLocalDateKey(today);
@@ -91,7 +90,7 @@ function ensureReviewBrowserState(preferredDayKey = null) {
   const dayMap = getReviewDayMap();
 
   if (!reviewBrowserState.dayKey) {
-    // 兜底初始化（例如启动后直接落在回顾模式）：一律定位到今天
+    // 兜底初始化（例如启动后直接落在日记模式）：一律定位到今天
     resetReviewBrowserToToday();
   } else if (preferredDayKey && !dayMap.has(reviewBrowserState.dayKey) && dayMap.has(preferredDayKey)) {
     // 显式把当天仅剩的文件搬走后，跟随文件去新的一天
@@ -102,13 +101,13 @@ function ensureReviewBrowserState(preferredDayKey = null) {
     const selected = parseDayKey(reviewBrowserState.dayKey);
     reviewBrowserState.month = new Date(selected.getFullYear(), selected.getMonth(), 1);
   }
-  // 注意：空白日（当天没有回顾文件）允许停留，不强制跳转
+  // 注意：空白日（当天没有日记文件）允许停留，不强制跳转
   return dayMap;
 }
 
 // ---------- 侧边栏月历 ----------
 function renderReviewSidebarCalendar(dayMap) {
-  // 兜底初始化（侧边栏可能在浏览器状态未初始化时就进入回顾模式）
+  // 兜底初始化（侧边栏可能在浏览器状态未初始化时就进入日记模式）
   if (!reviewBrowserState.month || !reviewBrowserState.dayKey) {
     ensureReviewBrowserState();
   }
@@ -201,7 +200,7 @@ function renderReviewSidebarCalendar(dayMap) {
       cell.title = `${formatReviewDayTitle(dayKey)}（${total} 个文件）`;
       cell.append(document.createElement("i"));
     } else {
-      cell.title = `${formatReviewDayTitle(dayKey)}（还没有回顾文件，点击可新建到当天）`;
+      cell.title = `${formatReviewDayTitle(dayKey)}（还没有日记文件，点击可新建到当天）`;
     }
     cell.addEventListener("click", () => {
       selectReviewDay(dayKey);
@@ -213,77 +212,19 @@ function renderReviewSidebarCalendar(dayMap) {
   return wrap;
 }
 
-// ---------- 侧边栏回顾面板 ----------
+// ---------- 侧边栏日记面板 ----------
 function renderReviewSidebarPanel() {
   const wrap = document.createElement("div");
   wrap.className = "review-panel";
   const dayMap = getReviewDayMap();
   wrap.append(renderReviewSidebarCalendar(dayMap));
   wrap.append(renderReviewPanelDayBar(dayMap));
-  const completeBar = renderReviewPanelCompleteBar(dayMap);
-  if (completeBar) {
-    wrap.append(completeBar);
-  }
   wrap.append(renderReviewPanelReminders());
   wrap.append(renderReviewPanelFileList(dayMap));
   return wrap;
 }
 
-// 今天自动选中的那一套属于哪一天（entryKey 形如 day:2026-08-12）
-function getTodayDailyReviewDayKey() {
-  const entryKey = appSettings?.dailyReviewDayKey;
-  if (typeof entryKey !== "string" || !entryKey) {
-    return null;
-  }
-  return entryKey.startsWith("day:") ? entryKey.slice(4) : entryKey;
-}
-
-// 完成回顾入口分两级：
-// - 今天推的那一套所在日 → 主按钮「✓ 完成回顾」，语义就是完成今天这次回顾；
-// - 其他有内容的日子 → 弱化的「标记这一天已看过」，只做降权与留痕，不减未来推送次数。
-// 空白日不挂按钮：没有可回顾的内容，留个灰按钮会让人误以为系统在催。
-// 主进程已放开为「任意有内容的一天都可完成」，明天再看仍限今日选中套。
-function renderReviewPanelCompleteBar(dayMap) {
-  const day = dayMap.get(reviewBrowserState.dayKey);
-  const hasContent = Boolean(
-    day && (day.notes?.length || 0) + (day.files?.length || 0) > 0,
-  );
-  if (!hasContent) {
-    return null;
-  }
-
-  const targetDayKey = reviewBrowserState.dayKey;
-  const isTodayReviewDay = targetDayKey === getTodayDailyReviewDayKey();
-
-  const bar = document.createElement("div");
-  bar.className = "review-panel-bar review-panel-complete-bar";
-
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = `review-panel-complete-button${isTodayReviewDay ? "" : " is-secondary"}`;
-  button.textContent = isTodayReviewDay ? "✓ 完成回顾" : "标记这一天已看过";
-  button.title = isTodayReviewDay
-    ? "把今天这一套标记为已回顾，自动回顾会换到下一套"
-    : "这一套不是今天要回顾的内容；标记后它会排到自动回顾的队尾，但不会减少以后的推送次数";
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      await window.noticeNote.handleDailyReview(targetDayKey, "complete");
-      await refreshAppSettingsAndRender();
-      window.showToast?.(
-        isTodayReviewDay ? "已标记完成回顾" : "已标记这一天看过了",
-        "success",
-      );
-    } catch (error) {
-      window.showErrorToast?.(error, "完成回顾失败");
-      button.disabled = false;
-    }
-  });
-  bar.append(button);
-  return bar;
-}
-
-// 当天头部：‹ 日期 › 第N/M天 + 新建到当天
+// 当天头部：‹ 日期 › N 个文件 + 新建到当天
 function renderReviewPanelDayBar(dayMap) {
   const bar = document.createElement("div");
   bar.className = "review-panel-bar";
@@ -321,10 +262,11 @@ function renderReviewPanelDayBar(dayMap) {
   title.textContent = formatReviewDayShort(reviewBrowserState.dayKey);
   title.title = formatReviewDayTitle(reviewBrowserState.dayKey);
 
+  const day = dayMap.get(reviewBrowserState.dayKey);
   const counter = document.createElement("span");
   counter.className = "review-panel-counter";
-  counter.textContent = dayMap.has(reviewBrowserState.dayKey)
-    ? `第 ${currentIndex + 1} / ${dayKeys.length} 天`
+  counter.textContent = day
+    ? `${day.notes.length + day.files.length} 个文件`
     : "空白日";
 
   const nextBtn = document.createElement("button");
@@ -343,7 +285,7 @@ function renderReviewPanelDayBar(dayMap) {
   createBtn.type = "button";
   createBtn.className = "review-panel-create";
   createBtn.textContent = "+ 新建";
-  createBtn.title = "在回顾文件夹里新建笔记，并归到当前查看的这一天";
+  createBtn.title = "在日记文件夹里新建笔记，并归到当前查看的这一天";
   createBtn.addEventListener("click", () => {
     createReviewNoteForDay(reviewBrowserState.dayKey);
   });
@@ -355,7 +297,7 @@ function renderReviewPanelDayBar(dayMap) {
 }
 
 // ---------- 按天设置提醒 ----------
-// 提醒单位与回顾一致：给「这一天的一整套内容」排复习日，到那天由主进程推整套内容。
+// 提醒单位是「天」：给这一天的日记排一个提醒日，到那天由主进程推当天内容。
 function getTomorrowDateKey() {
   const today = new Date();
   return toLocalDateKey(new Date(
@@ -390,19 +332,28 @@ function renderReviewPanelReminders() {
   label.className = "review-panel-reminders-label";
   label.textContent = "提醒";
 
+  // 提醒日历（月历 + 当天安排）不再是独立 Tab，改成这里的弹窗入口。
+  const calendarButton = document.createElement("button");
+  calendarButton.type = "button";
+  calendarButton.className = "review-reminder-calendar-button";
+  calendarButton.textContent = "日历";
+  calendarButton.title = "按月查看哪天有提醒";
+  calendarButton.setAttribute("aria-label", "打开提醒日历");
+  calendarButton.addEventListener("click", () => openReviewOverviewDialog("calendar"));
+
   const input = document.createElement("input");
   input.type = "date";
   input.className = "review-reminder-date-input";
   input.value = getTomorrowDateKey();
   input.min = toLocalDateKey(new Date());
-  input.title = "给这一整套内容选一个复习日";
+  input.title = "给这一天的日记选一个提醒日";
   input.addEventListener("click", (event) => event.stopPropagation());
 
   const addBtn = document.createElement("button");
   addBtn.type = "button";
   addBtn.className = "review-reminder-add";
   addBtn.textContent = "+ 提醒";
-  addBtn.title = "到那天提醒这一整天的全部内容";
+  addBtn.title = "到那天提醒你查看这一天的全部内容";
   addBtn.addEventListener("click", () => {
     if (!input.value) {
       return;
@@ -413,27 +364,15 @@ function renderReviewPanelReminders() {
     );
   });
 
-  const autoBtn = document.createElement("button");
-  autoBtn.type = "button";
-  autoBtn.className = "review-reminder-auto";
-  autoBtn.textContent = "自动排期";
-  autoBtn.title = "按第 2、3、7、15、30 天各排一次（今天算第 1 天）";
-  autoBtn.addEventListener("click", () => {
-    runDayReminderAction(
-      window.noticeNote.autoScheduleDayReminders(dayKey),
-      autoBtn
-    );
-  });
-
-  // 空状态并入标题行：没有复习日时不留一行空白，整块只有两行
+  // 空状态并入标题行：没有提醒日时不留一行空白，整块只有两行
   head.append(label);
   if (records.length === 0) {
     const hint = document.createElement("span");
     hint.className = "review-panel-reminders-empty";
-    hint.textContent = "还没排复习日";
+    hint.textContent = "还没排提醒日";
     head.append(hint);
   }
-  head.append(autoBtn);
+  head.append(calendarButton);
 
   // 日期 + 提交放在同一行：head 只放标题与次级动作，避免窄侧栏里挤成三行
   const row = document.createElement("div");
@@ -455,7 +394,7 @@ function renderReviewPanelReminders() {
       remove.type = "button";
       remove.className = "review-reminder-chip-remove";
       remove.textContent = "×";
-      remove.title = "取消这个复习日";
+      remove.title = "取消这个提醒";
       remove.addEventListener("click", () => {
         runDayReminderAction(
           window.noticeNote.removeDayReminder(record.id),
@@ -472,7 +411,7 @@ function renderReviewPanelReminders() {
 
 // 当天文件列表：同一天的文件一律平级，按最近修改排序；每项带归天日期控件
 // 当天文件列表：同一天的文件一律平级。默认按最近修改排序，拖过之后按手动顺序；
-// 每项带归天日期控件，并挂一个拖拽手柄（手柄只在回顾面板这里出现）。
+// 每项带归天日期控件，并挂一个拖拽手柄（手柄只在日记面板这里出现）。
 // 拖拽状态只记「哪一天的哪一个」，跨天不响应：顺序是按天存的。
 let reviewFileDrag = null;
 
@@ -499,7 +438,7 @@ async function commitReviewDayFileOrder(dayKey, dragKey, targetKey, position) {
     }
     renderNoteList();
   } catch (error) {
-    console.error("调整回顾顺序失败:", error);
+    console.error("调整日记顺序失败:", error);
     alert(error.message || "调整顺序失败");
   }
 }
@@ -570,7 +509,6 @@ function renderReviewPanelFileList(dayMap) {
         meta: `修改 ${formatListDateTime(note.updatedAt)}`,
         badge: (note.fileType || "md").toUpperCase(),
         active: note.id === activeNoteId,
-        isDailyReview: note.isDailyReview,
         onClick: () => selectNote(note.id).catch((error) => window.showErrorToast?.(error, "操作失败")),
         extra: createReviewDateControl(note),
         entry: { type: "note", id: note.id },
@@ -599,33 +537,32 @@ function renderReviewPanelFileList(dayMap) {
     const empty = document.createElement("p");
     empty.className = "note-list-empty";
     empty.textContent = dayMap.size === 0
-      ? "回顾文件夹还是空的——点上方「+ 新建」把新笔记归到这一天"
-      : "这一天还没有回顾文件——点上方「+ 新建」新建一篇";
+      ? "日记文件夹还是空的——点上方「+ 新建」把新笔记归到这一天"
+      : "这一天还没有日记文件——点上方「+ 新建」新建一篇";
     list.append(empty);
   }
 
   return list;
 }
 
-// ---------- 回顾顺序 / 提醒排期（标题栏小按钮 → 弹窗）----------
-// 把原本藏在算法里的「接下来推哪套」和「哪天提醒哪套」显式化。
-// 这两份列表都不短，塞进 ~300px 宽的侧边栏只能把标题截断，所以改成弹窗看全。
+// ---------- 提醒排期（标题栏小按钮 → 弹窗）----------
+// 提醒排期列表不短，塞进 ~300px 宽的侧边栏只能把标题截断，所以改成弹窗看全。
 const REVIEW_OVERVIEW_KINDS = {
-  queue: {
-    label: "回顾顺序",
-    unit: "套",
-    empty: "暂无可回顾的内容。有文件、且没挂着未完成复习日的日子才会排进这里。",
-  },
   schedule: {
     label: "提醒排期",
     unit: "个",
-    empty: "还没有排复习日。在上方「提醒」里点「+ 提醒」或「自动排期」。",
+    empty: "还没有排提醒日。在上方「提醒」里点「+ 提醒」。",
+  },
+  calendar: {
+    label: "提醒日历",
+    unit: "项",
+    empty: "",
   },
 };
 
 let reviewOverviewDialog = null;
 
-// 同一个按钮再点一次就收起；点另一个按钮直接换成另一份列表。
+// 同一个按钮再点一次就收起。
 function openReviewOverviewDialog(kind) {
   if (!REVIEW_OVERVIEW_KINDS[kind]) {
     return;
@@ -634,6 +571,14 @@ function openReviewOverviewDialog(kind) {
   closeReviewOverviewDialog();
   if (togglingOff) {
     return;
+  }
+
+  if (kind === "calendar") {
+    // 每次打开都对齐到本月/今天，别停在很久以前翻过的月份。
+    const today = new Date();
+    reminderCalendarMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    selectedReminderDate = toLocalDateKey(today);
+    reminderExpandedEntry = "";
   }
 
   const overlay = document.createElement("div");
@@ -677,7 +622,7 @@ function openReviewOverviewDialog(kind) {
   });
   closeButton.addEventListener("click", () => closeReviewOverviewDialog());
 
-  reviewOverviewDialog = { overlay, heading, body, kind };
+  reviewOverviewDialog = { overlay, content, heading, body, kind };
   renderReviewOverviewDialog();
   overlay.focus();
 }
@@ -701,21 +646,35 @@ function renderReviewOverviewDialog() {
   if (!reviewOverviewDialog) {
     return;
   }
-  const { heading, body, kind } = reviewOverviewDialog;
+  const { content, heading, body, kind } = reviewOverviewDialog;
   const meta = REVIEW_OVERVIEW_KINDS[kind];
-  const queue = Array.isArray(appSettings?.reviewQueue) ? appSettings.reviewQueue : [];
   const records = (appSettings?.dayReminders || []).filter((record) => !record.done);
-  const count = kind === "queue" ? queue.length : records.length;
+  const count = records.length;
+
+  // 日历要宽一点，排期列表保持窄弹窗
+  content.classList.toggle("is-calendar", kind === "calendar");
+  body.innerHTML = "";
+
+  if (kind === "calendar") {
+    heading.textContent = meta.label;
+    const scrollTop = body.scrollTop;
+    body.append(
+      createReminderCalendarView(() => {
+        renderReviewOverviewDialog();
+        body.scrollTop = scrollTop;
+      }),
+    );
+    body.scrollTop = scrollTop;
+    revealExpandedReminderEntry(body);
+    return;
+  }
 
   heading.textContent = `${meta.label}（${count} ${meta.unit}）`;
-  body.innerHTML = "";
   if (count === 0) {
     body.append(createReviewOverviewEmpty(meta.empty));
     return;
   }
-  body.append(kind === "queue"
-    ? renderReviewQueueList(queue)
-    : renderReminderScheduleList(records, getReviewDayMap()));
+  body.append(renderReminderScheduleList(records, getReviewDayMap()));
 }
 
 function createReviewOverviewEmpty(text) {
@@ -723,67 +682,6 @@ function createReviewOverviewEmpty(text) {
   hint.className = "review-overview-empty";
   hint.textContent = text;
   return hint;
-}
-
-function renderReviewQueueList(queue) {
-  const list = document.createElement("div");
-  list.className = "review-queue-list";
-  queue.forEach((item, index) => {
-    list.append(renderReviewQueueItem(item, index, queue.length));
-  });
-  return list;
-}
-
-function renderReviewQueueItem(item, index, total) {
-  const row = document.createElement("div");
-  row.className = `review-queue-item${item.isToday ? " is-today" : ""}`;
-
-  const order = document.createElement("span");
-  order.className = "review-queue-index";
-  order.textContent = String(index + 1);
-
-  const copy = document.createElement("div");
-  copy.className = "review-queue-copy";
-  // 日期放副标题：侧边栏只有 ~300px，标题前再挂「11月16日」会把正题挤成省略号。
-  const title = document.createElement("strong");
-  title.textContent = item.title;
-  title.title = `${formatReviewDayTitle(item.dayKey)} · ${item.title} · ${item.count} 个文件`;
-  const meta = document.createElement("small");
-  meta.textContent = item.isToday
-    ? `${formatReviewDayShort(item.dayKey)} · 今天推这一套`
-    : `${formatReviewDayShort(item.dayKey)} · ${item.count} 个文件`;
-  copy.append(title, meta);
-
-  const actions = document.createElement("div");
-  actions.className = "review-queue-actions";
-  const addAction = (label, action, titleText, disabled) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "review-queue-action";
-    btn.textContent = label;
-    btn.title = titleText;
-    btn.disabled = disabled;
-    btn.addEventListener("click", () => runReviewReorder(item.dayKey, action, btn));
-    actions.append(btn);
-  };
-  addAction("顶", "top", "移到队首，下一个就推它", index === 0);
-  addAction("↑", "up", "往前挪一位", index === 0);
-  addAction("↓", "down", "往后挪一位", index === total - 1);
-
-  row.append(order, copy, actions);
-  return row;
-}
-
-async function runReviewReorder(dayKey, action, button) {
-  button.disabled = true;
-  try {
-    appSettings = await window.noticeNote.reorderDailyReview(dayKey, action);
-    renderNoteList();
-    refreshReviewOverviewDialog();
-  } catch (error) {
-    window.showErrorToast?.(error, "调整回顾顺序失败");
-    button.disabled = false;
-  }
 }
 
 function renderReminderScheduleList(records, dayMap) {
@@ -799,7 +697,7 @@ function renderReminderScheduleList(records, dayMap) {
 function renderReviewScheduleItem(record, dayMap, todayKey) {
   const day = dayMap.get(record.dayKey);
   const first = day?.notes?.[0] || day?.files?.[0] || null;
-  const title = first?.title || first?.name || "内容已不在回顾文件夹";
+  const title = first?.title || first?.name || "内容已不在日记文件夹";
 
   const row = document.createElement("div");
   row.className = "review-schedule-item";
@@ -948,7 +846,7 @@ function applyReviewFileDate(file, dayKey, onFailure = null) {
 }
 
 // 归天只走列表里的日期控件：右键菜单不再提供入口。
-// 这里曾有一个 prompt 版「设置回顾日期」，与控件改的是同一个字段，
+// 这里曾有一个 prompt 版「设置归天日期」，与控件改的是同一个字段，
 // 两个入口并存只会让人以为它们是两件事。
 async function createReviewNoteForDay(dayKey) {
   let folderId = getReviewFolderId();
@@ -967,7 +865,7 @@ async function createReviewNoteForDay(dayKey) {
   }
   if (!folderId) {
     window.showErrorToast?.(
-      new Error("未找到回顾目录 .study_notice，请点资料库刷新后重试"),
+      new Error("未找到日记目录 .study_notice，请点资料库刷新后重试"),
       "新建到当天失败",
     );
     return;

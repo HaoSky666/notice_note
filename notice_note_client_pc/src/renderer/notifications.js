@@ -50,8 +50,8 @@ function renderReminderNotifications() {
     button.append(title, body, meta);
 
     if (notification.dayKey) {
-      // 天级提醒：点击定位到回顾面板的那一套内容
-      button.title = "打开这一天的回顾内容";
+      // 天级提醒：点击定位到日记面板的那一天
+      button.title = "打开这一天的日记";
       button.addEventListener("click", () => {
         notificationPanel.hidden = true;
         activateReviewBrowser();
@@ -72,7 +72,7 @@ function renderReminderNotifications() {
   }
 }
 function addReminderNotification(reminder) {
-  // 主进程可以带稳定 id（错过复习日汇总）；普通天级提醒仍按三段键去重。
+  // 主进程可以带稳定 id（错过提醒汇总）；普通天级提醒仍按三段键去重。
   const id = reminder.id || `${reminder.dayReminderId || reminder.reminderId || reminder.noteId}:${reminder.date || ""}:${reminder.dayKey || ""}`;
   reminderNotifications = reminderNotifications.filter(
     (item) => item.id !== id,

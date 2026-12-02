@@ -24,7 +24,6 @@ contextBridge.exposeInMainWorld('noticeNote', {
   chooseStorage: () => ipcRenderer.invoke('storage:choose'),
   resetStorage: () => ipcRenderer.invoke('storage:reset'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
-  updateSettings: (settings) => ipcRenderer.invoke('settings:update', settings),
   exportMobilePackage: () => ipcRenderer.invoke('mobile:export-package'),
   insertImage: (payload) => ipcRenderer.invoke('images:insert', payload),
   savePastedImage: (payload) => ipcRenderer.invoke('images:save-pasted', payload),
@@ -41,19 +40,18 @@ contextBridge.exposeInMainWorld('noticeNote', {
   showEntryInFolder: (entry) => ipcRenderer.invoke('entries:show-in-folder', entry),
   openEntryWithDefaultApp: (entry) => ipcRenderer.invoke('entries:open-default', entry),
   openExternalUrl: (url) => ipcRenderer.invoke('external-url:open', url),
-  handleDailyReview: (dayKey, action) => ipcRenderer.invoke('daily-review:handle', { type: 'day', dayKey }, action),
-  reorderDailyReview: (dayKey, action) => ipcRenderer.invoke('daily-review:reorder', dayKey, action),
   reorderSidebar: (kind, dragId, targetId, position) => (
     ipcRenderer.invoke('sidebar:reorder', kind, dragId, targetId, position)
   ),
   reorderReviewDayFile: (dayKey, dragKey, targetKey, position) => (
     ipcRenderer.invoke('review-day:reorder', dayKey, dragKey, targetKey, position)
   ),
+  // 标题栏是页面自绘的，窗口按钮覆盖层的颜色要跟着界面主题走
+  setTitleBarTheme: (payload) => ipcRenderer.invoke('window:titlebar-theme', payload),
   setReviewDate: (entry, reviewDate) => ipcRenderer.invoke('entries:set-review-date', entry, reviewDate),
   addDayReminder: (dayKey, date) => ipcRenderer.invoke('day-reminders:add', dayKey, date),
   updateDayReminderDate: (id, date) => ipcRenderer.invoke('day-reminders:update-date', id, date),
   removeDayReminder: (id) => ipcRenderer.invoke('day-reminders:remove', id),
-  autoScheduleDayReminders: (dayKey) => ipcRenderer.invoke('day-reminders:auto', dayKey),
   listMemoryCards: () => ipcRenderer.invoke('memory:list'),
   createMemoryCard: (payload) => ipcRenderer.invoke('memory:create', payload),
   updateMemoryCard: (payload) => ipcRenderer.invoke('memory:update', payload),

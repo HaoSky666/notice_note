@@ -1,24 +1,20 @@
-// 回顾 Tab（经典脚本，全局函数以 rv 开头）。
-// 口径与 PC 回顾面板一致：月历选天 → 只看这一天归档了哪些笔记和资料 → 当天可标记已看过。
-// 手机上不再展示「回顾队列」和提醒列表（2026-11-19 按用户反馈移除）：
-// 这一页只回答「哪天添加了哪些文件」，排期/提醒归日历 Tab 管。
-// 完成/标记已看过 = 写天级锚点 + 事件日志 + 移出手动顺序，记入 dirty 待同步回传。
+// 日记 Tab（经典脚本，全局函数以 rv 开头）。
+// 口径与 PC 日记面板一致：月历选天 → 只看这一天归档了哪些笔记和资料。
+// 手机不展示提醒列表：排期/提醒归「提醒」Tab 管。
+// 复习状态（完成回顾 / 标记已看过）已整体移除，这一页只回答「哪天添加了哪些文件」。
 
 let rvMonth = null; // 当前显示的月份（当月 1 号）
 let rvSelectedKey = ''; // 当前查看的那一天
 
 // 手机端字段名与 PC 不同（资源列表叫 resources），装配参数时映射一次。
 function rvGetSource(library) {
-  const review = library.review || {};
   return {
     notes: library.notes || [],
-    resourceFiles: library.resources || [],
-    dayReminders: review.reminders || [],
-    dayReviewLog: review.log || []
+    resourceFiles: library.resources || []
   };
 }
 
-// 回顾面板只列复习文件；密码保护目录的内容本来就不上手机，这里再挡一层。
+// 日记面板只列日记文件；密码保护目录的内容本来就不上手机，这里再挡一层。
 function rvGetDayMap(library) {
   const protectedIds = new Set(
     (library.folders || []).filter((folder) => folder.isProtected).map((folder) => folder.id)
@@ -56,38 +52,12 @@ function rvDayTotal(day) {
   return (day ? day.notes.length : 0) + (day ? day.files.length : 0);
 }
 
-// 完成回顾 / 标记已看过：与 PC handleDailyReview(complete) 同语义。
-// 本地先落库，dirty 追踪，下次同步先回传再拉权威清单。
-function rvCompleteDay(dayKey) {
-  const library = NoticeNoteStore.getLibrary();
-  if (!library || !/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) {
-    return;
-  }
-  const now = new Date().toISOString();
-  if (!library.review) {
-    library.review = { enabled: true, reminders: [], history: {}, log: [], order: [] };
-  }
-  library.review.history = { ...(library.review.history || {}), [`day:${dayKey}`]: now };
-  const entry = { id: NoticeNoteStore.randomId(), dayKey, reviewedAt: now };
-  library.review.log = [...(library.review.log || []), entry];
-  library.review.order = (library.review.order || []).filter((key) => key !== dayKey);
-  NoticeNoteStore.addToDirty('reviewDays', dayKey);
-  NoticeNoteStore.addToDirty('reviewLogIds', entry.id);
-  NoticeNoteStore.runAssetTransaction({ snapshot: library })
-    .then(() => {
-      NoticeNoteStore.notifyLibraryChanged();
-    })
-    .catch((error) => {
-      console.error('保存回顾状态失败:', error);
-    });
-}
-
-// 文件卡片：笔记按修改时间倒序在前，资料接在后面（与 PC 回顾面板同序）。
+// 文件卡片：笔记按修改时间倒序在前，资料接在后面（与 PC 日记面板同序）。
 function rvRenderFileList(container, day) {
   if (!day || rvDayTotal(day) === 0) {
     const empty = document.createElement('p');
     empty.className = 'cal-day-empty';
-    empty.textContent = '这一天还没有回顾文件。';
+    empty.textContent = '这一天还没有日记文件。';
     container.append(empty);
     return;
   }
@@ -116,8 +86,8 @@ function rvRenderFileList(container, day) {
   container.append(list);
 }
 
-// 月历：与 PC 回顾面板同口径（周一起始，有文件的天挂小圆点，空白天也能点开看）。
-// 复用日历 Tab 的 .cal-* 样式，两个 Tab 的月历视觉保持一致。
+// 月历：与 PC 日记面板同口径（周一起始，有文件的天挂小圆点，空白天也能点开看）。
+// 复用提醒 Tab 的 .cal-* 样式，两个 Tab 的月历视觉保持一致。
 function rvRenderCalendar(dayMap, todayKey) {
   const wrap = document.createElement('div');
   wrap.className = 'rv-calendar';
@@ -216,12 +186,11 @@ function rvRenderCalendar(dayMap, todayKey) {
   return wrap;
 }
 
-// 日期条：‹ 11月12日 › + 第 N/M 天 · X 个文件。只有「有文件的日期」之间跳，空白天不占位。
+// 日期条：‹ 11月12日 › + X 个文件。只有「有文件的日期」之间跳，空白天不占位。
 function rvRenderDayBar(dayMap, dayKeys) {
   const bar = document.createElement('div');
   bar.className = 'rv-day-bar';
 
-  const index = dayKeys.indexOf(rvSelectedKey);
   const prevKey = dayKeys.filter((key) => key < rvSelectedKey).pop() || '';
   const nextKey = dayKeys.find((key) => key > rvSelectedKey) || '';
 
@@ -245,9 +214,9 @@ function rvRenderDayBar(dayMap, dayKeys) {
   title.title = rvFormatDayTitle(rvSelectedKey);
   const meta = document.createElement('span');
   const total = rvDayTotal(dayMap.get(rvSelectedKey));
-  meta.textContent = index >= 0
-    ? `第 ${index + 1} / ${dayKeys.length} 天 · ${total} 个文件`
-    : '空白日 · 没有回顾文件';
+  meta.textContent = dayMap.has(rvSelectedKey)
+    ? `${total} 个文件`
+    : '空白日 · 没有日记文件';
   info.append(title, meta);
 
   const nextButton = document.createElement('button');
@@ -264,38 +233,6 @@ function rvRenderDayBar(dayMap, dayKeys) {
   });
 
   bar.append(prevButton, info, nextButton);
-  return bar;
-}
-
-// 当天操作：今天要回顾的那一套给主按钮，其他有内容的天给弱化按钮（与 PC 两级入口一致）。
-// 空白日不挂按钮——没有可回顾的内容，留个灰按钮会让人误以为系统在催。
-function rvRenderCompleteBar(day, history) {
-  if (!day || rvDayTotal(day) === 0) {
-    return null;
-  }
-  const dayKey = rvSelectedKey;
-  const isTodayReviewDay = [...day.notes, ...day.files].some((item) => item.isDailyReview);
-  const viewedAt = history[`day:${dayKey}`];
-
-  const bar = document.createElement('div');
-  bar.className = 'rv-complete-bar';
-  const button = document.createElement('button');
-  button.type = 'button';
-  if (isTodayReviewDay) {
-    button.className = 'primary-action';
-    button.textContent = viewedAt ? '✓ 今天已看过 · 再看一遍' : '✓ 完成回顾';
-  } else {
-    button.className = 'secondary-action';
-    button.textContent = viewedAt ? '再次标记已看过' : '标记这一天已看过';
-  }
-  button.title = isTodayReviewDay
-    ? '把今天这一套标记为已回顾，自动回顾会换到下一套'
-    : '这一套不是今天要回顾的内容；标记后它会排到自动回顾的队尾';
-  button.addEventListener('click', () => {
-    rvCompleteDay(dayKey);
-    rvRender();
-  });
-  bar.append(button);
   return bar;
 }
 
@@ -325,20 +262,18 @@ function rvRender() {
 
   const dayMap = rvGetDayMap(library);
   const dayKeys = [...dayMap.keys()];
-  const history = (library.review || {}).history || {};
 
   const heading = document.createElement('div');
   heading.className = 'rv-heading';
   const title = document.createElement('h2');
-  title.textContent = '每日回顾';
-  heading.append(title);
-  const dirty = NoticeNoteStore.getDirty();
-  if (dirty.reviewDays.length > 0) {
-    const badge = document.createElement('span');
-    badge.className = 'rv-pending-badge';
-    badge.textContent = `${dirty.reviewDays.length} 天待回传`;
-    heading.append(badge);
-  }
+  title.textContent = '日记';
+  // 提醒不再是独立 Tab：日历从日记页弹出来看哪天排了提醒
+  const calendarButton = document.createElement('button');
+  calendarButton.type = 'button';
+  calendarButton.className = 'rv-calendar-button';
+  calendarButton.textContent = '提醒日历';
+  calendarButton.addEventListener('click', calOpen);
+  heading.append(title, calendarButton);
   panel.append(heading);
 
   panel.append(rvRenderCalendar(dayMap, todayKey));
@@ -346,15 +281,11 @@ function rvRender() {
   const card = document.createElement('section');
   card.className = 'cal-day-panel rv-day-panel';
   card.append(rvRenderDayBar(dayMap, dayKeys));
-  const completeBar = rvRenderCompleteBar(dayMap.get(rvSelectedKey), history);
-  if (completeBar) {
-    card.append(completeBar);
-  }
   rvRenderFileList(card, dayMap.get(rvSelectedKey));
   panel.append(card);
 
   const hint = document.createElement('p');
   hint.className = 'rv-hint';
-  hint.textContent = '回顾进度保存在手机本地，点笔记页「同步」后回传电脑，两端保持一致。';
+  hint.textContent = '日记按天归档；把文件放进电脑端的 .study_notice 文件夹，就会出现在这里。';
   panel.append(hint);
 }

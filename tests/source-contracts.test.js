@@ -86,7 +86,7 @@ test('P1-6 旧按笔记提醒 UI 已彻底移除，数据字段仍保留供迁�
 
 test('P1-7 通知不泄露锁定目录标题；离线包不谎报已解锁', () => {
   const main = pc('main.js');
-  assert.match(main, /function isProtectedFromDailyReview\(folderId\)/);
+  assert.match(main, /function isProtectedContent\(folderId\)/);
   assert.match(main, /getReviewDayContent\(record\.dayKey, \{ includeProtected: false \}\)/);
   assert.match(main, /isUnlocked: false/);
   assert.match(main, /isPlaintextExport: isFolderProtected\(folder\)/);
@@ -94,13 +94,11 @@ test('P1-7 通知不泄露锁定目录标题；离线包不谎报已解锁', () 
   assert.match(app('app.js'), /normalizeMobileFolder/);
 });
 
-test('P1-8 自动排期节奏走偏移表；复习日不早于今天', () => {
+test('P1-8 自动排期已下线，日期工具保留月平移能力', () => {
   const main = pc('main.js');
-  // 第 2/3/7/15/30 天 = 距当天 1/2/6/14/29 天，偏移表在 date-utils 里单一来源
-  assert.match(main, /AUTO_REMINDER_DAY_OFFSETS\.map\(\(offset\) => toLocalDateKey\(addDays\(today, offset\)\)\)/);
-  assert.match(main, /复习日不能早于今天/);
+  assert.doesNotMatch(main, /autoScheduleDayReminders/, '自动排期入口必须彻底移除');
+  assert.doesNotMatch(main, /AUTO_REMINDER_DAY_OFFSETS/, '主进程不再引用自动排期偏移表');
   const dateUtils = pc('lib/date-utils.js');
-  assert.match(dateUtils, /const AUTO_REMINDER_DAY_OFFSETS = \[1, 2, 6, 14, 29\];/);
   assert.match(dateUtils, /function addMonthsClamped\(date, months\)/);
 });
 
@@ -123,16 +121,14 @@ test('P1-13 错过的提醒不写「已看过」锚点，改为补通知', () =>
   assert.match(main, /flushMissedReminderNotice\(\)/);
 });
 
-test('P1-12 回顾面板有完成入口，主进程允许任意一天完成', () => {
+test('P1-12 复习完成入口已整体移除', () => {
   const reviewBrowser = pc('renderer/review-browser.js');
-  assert.match(reviewBrowser, /renderReviewPanelCompleteBar/);
-  assert.match(pc('main.js'), /if \(action === 'defer' && !isTodaysSelection\)/);
-  // 分级入口：只有今日回顾日给主按钮，其余日子弱化为「标记这一天已看过」
-  assert.match(reviewBrowser, /function getTodayDailyReviewDayKey/);
-  assert.match(reviewBrowser, /const isTodayReviewDay = targetDayKey === getTodayDailyReviewDayKey\(\)/);
-  assert.match(reviewBrowser, /is-secondary/);
-  // 空白日不挂完成按钮（\r?\n：src 下是 CRLF，测试文件是 LF，别被换行符绊住）
-  assert.match(reviewBrowser, /if \(!hasContent\) \{\r?\n\s+return null;/);
+  const main = pc('main.js');
+  assert.doesNotMatch(reviewBrowser, /renderReviewPanelCompleteBar/, '完成回顾按钮必须移除');
+  assert.doesNotMatch(reviewBrowser, /getTodayDailyReviewDayKey/, '今日回顾选中态必须移除');
+  assert.doesNotMatch(main, /handleDailyReview/, '主进程不再处理完成/明天再看');
+  assert.doesNotMatch(pc('preload.js'), /handleDailyReview/, '渲染层不能拿到完成接口');
+  assert.doesNotMatch(pc('ipc/library.js'), /daily-review:handle/, 'IPC 入口一并移除');
 });
 
 test('P2-15/18/21/25/26/28 关键接线都在', () => {
@@ -190,9 +186,9 @@ test('第二轮 R2/R3/R6/R7/R8/R9/R10/R16/R17/R18 接线都在', () => {
   assert.match(boot, /takePendingReminders\?\.\(\)/);
   assert.match(boot, /ackPendingReminders\?\.\(\)/);
 
-  // R3：保护目录-only 提醒与「没发通知就不写锚点」
+  // R3：保护目录-only 提醒；回顾锚点下线后，发完通知只结算这一条，不再分叉写「看过」
   assert.match(main, /buildDayReminderNotice\(\{/);
-  assert.match(main, /if \(decision\.markAsReviewed\)/);
+  assert.doesNotMatch(main, /markAsReviewed/, '「写看过锚点」的分支必须随回顾功能一起删掉');
 
   // R6：两个图片 widget 共用远程门控
   const editorEntry = fs.readFileSync(path.join(PC, 'editor-entry.js'), 'utf8');
@@ -205,7 +201,7 @@ test('第二轮 R2/R3/R6/R7/R8/R9/R10/R16/R17/R18 接线都在', () => {
   assert.match(main, /const previousResourceMetadata = structuredClone\(resourceMetadata\)/);
   assert.match(main.slice(main.indexOf('async function scanDirectory('), main.indexOf('function classifyResourceFile(')),
     /shouldSkipScanEntry\(entry\.name, false, REVIEW_FOLDER_NAME\)/);
-  assert.match(main, /不能删除包含回顾目录的文件夹/);
+  assert.match(main, /不能删除包含日记目录的文件夹/);
   assert.match(pc('ipc/folders.js'), /ctx\.assertMutableFolder\(folder, '移动'\)/);
 
   // R16：PDF 文本层也懒加载，搜索时补齐
@@ -241,7 +237,7 @@ test('第三轮收尾：待发提醒持久化、切库隔离、草稿富文本�
 
   // 切库按库隔离：同一路径直接返回；切换后清空提醒/日志/历史
   assert.match(main, /path\.resolve\(nextPath\) === path\.resolve\(getNotesPath\(\)\)/);
-  assert.match(main, /dayReminders = \[\];\s*\n\s*dayRemindersMigrated = false;\s*\n\s*dayReviewLog = \[\];/);
+  assert.match(main, /dayReminders = \[\];\s*\n\s*dayRemindersMigrated = false;/);
   assert.match(main, /pendingMissedReminderNotice = previousState\.pendingMissedReminderNotice/);
   assert.match(main, /sendDayRemindersChanged\(\)/);
 
@@ -254,7 +250,7 @@ test('第三轮收尾：待发提醒持久化、切库隔离、草稿富文本�
   assert.match(editor, /localStorage\.setItem\(DRAFTS_PERSIST_KEY, JSON\.stringify\(sanitizedDrafts\)\)/);
 
   // 设置页说明切库不会迁移提醒
-  assert.match(pc('index.html'), /切换后新库从空白的提醒与回顾开始/);
+  assert.match(pc('index.html'), /切换后新库从空白的提醒与日记开始/);
 });
 
 test('侧边栏拖拽排序：目录/笔记/资源文件各自成组，顺序落 config', () => {
@@ -268,10 +264,10 @@ test('侧边栏拖拽排序：目录/笔记/资源文件各自成组，顺序落
   assert.match(main, /mergeSidebarOrder\(base, sidebarOrder\[kind\]\)/);
   assert.match(main, /moveSidebarEntry\(merged, dragId, targetId, position\)/);
   assert.match(library, /ipcMain\.handle\('sidebar:reorder', ctx\.reorderSidebar\)/);
-  assert.match(main, /reorderDailyReview,\s*\n\s*reorderSidebar,/);
+  assert.match(main, /openExternalUrl,\s*\n\s*reorderSidebar,/);
   assert.match(preload, /reorderSidebar: \(kind, dragId, targetId, position\)/);
   // 顺序随 config 落盘、切库时重置并纳入回滚快照
-  assert.match(main, /dailyReviewOrder,\s*\n\s*sidebarOrder,/);
+  assert.match(main, /sidebarOrder,\s*\n\s*reviewDayOrder,/);
   assert.match(main, /sidebarOrder = \{ folders: \[\], notes: \[\], files: \[\] \};/);
   assert.match(main, /sidebarOrder = previousState\.sidebarOrder;/);
 
@@ -286,7 +282,7 @@ test('侧边栏拖拽排序：目录/笔记/资源文件各自成组，顺序落
   assert.match(sidebar, /bindSidebarReorder\(item, "files", file\.id\)/);
 });
 
-test('回顾面板当天文件拖拽排序：顺序按天存，不影响「推哪套」', () => {
+test('日记面板当天文件拖拽排序：顺序按天存', () => {
   const main = pc('main.js');
   const review = pc('renderer/review-browser.js');
   const sidebar = pc('renderer/sidebar.js');
@@ -303,12 +299,12 @@ test('回顾面板当天文件拖拽排序：顺序按天存，不影响「推�
   assert.match(preload, /reorderReviewDayFile: \(dayKey, dragKey, targetKey, position\)/);
   assert.match(main, /reorderSidebar,\s*\n\s*reorderReviewDayFile,/);
   // 落盘、切库重置、回滚快照三处都要带上，漏一处就会出现「拖了但下次启动回到原样」
-  assert.match(main, /dailyReviewOrder,\s*\n\s*sidebarOrder,\s*\n\s*reviewDayOrder,/);
+  assert.match(main, /sidebarOrder,\s*\n\s*reviewDayOrder,/);
   assert.match(main, /sidebarOrder = \{ folders: \[\], notes: \[\], files: \[\] \};\s*\n\s*reviewDayOrder = \{\};/);
   assert.match(main, /reviewDayOrder: \{ \.\.\.reviewDayOrder \},/);
   assert.match(main, /reviewDayOrder = previousState\.reviewDayOrder;/);
   // 面板靠 appSettings 拿到顺序，不额外开广播
-  assert.match(main, /reviewQueue: getReviewQueue\(\),\s*\n\s*sidebarOrder,\s*\n\s*reviewDayOrder,/);
+  assert.match(main, /sidebarOrder,\s*\n\s*reviewDayOrder,\s*\n\s*dayReminders: listDayReminders\(\)/);
 
   // 渲染层：同一天内按手动顺序渲染，只认同一天的拖拽
   assert.match(review, /sortReviewDayEntries\(entries, appSettings\?\.reviewDayOrder\?\.\[dayKey\]\)/);
@@ -364,7 +360,7 @@ test('记忆卡模块：SM-2 调度与 .memory_card 落盘接线', () => {
   assert.match(index, /id="showMemoryButton"/);
   assert.match(index, /renderer\/memory\.js/);
   assert.match(dom, /const memoryView = document\.querySelector\("#memoryView"\);/);
-  assert.match(sidebar, /\["calendar", "reminder", "memory"\]\.includes\(mode\)/);
+  assert.match(sidebar, /\["reminder", "memory"\]\.includes\(mode\)/);
   assert.match(sidebar, /if \(sidebarViewMode === "memory"\) \{\s*\n\s*renderMemorySidebar\(\);/);
 
   // 修改/删除入口挂在卡片信息行上：编辑按钮进编辑器，删除按钮在编辑器里。
@@ -666,7 +662,10 @@ test('记忆卡 AI 判定：作答 → 模型 → 落盘调度的接线', () => 
     'memoryAnswerSubmitButton',
     'memoryJudgeResult',
     'memoryJudgeOverrideButton',
-    'memoryAnswerHistory'
+    'memoryAnswerHistory',
+    'memoryCompareBar',
+    'memoryCompareMine',
+    'memoryCompareText'
   ]) {
     assert.match(index, new RegExp(`id="${id}"`), `index.html 缺 #${id}`);
   }
@@ -704,6 +703,8 @@ test('作答必须发生在看不见答案的时候：输入框只在问题面',
   assert.match(memory, /memoryJudgeState = "error";[\s\S]{0,600}memoryRevealed = true;/);
   // 历史里存着上次的作答原文，翻面前不能露出来
   assert.match(memory, /memoryAnswerHistory\.hidden = !memoryRevealed \|\| entries\.length === 0;/);
+  // 答案面右栏同理：旧作答就是答案的一部分，翻面前出现等于提前泄题
+  assert.match(memory, /const show = Boolean\(memoryRevealed && entry\);/);
   // 空格不再是「翻答案」：配了 AI 时把光标送进作答框（判定中也不许翻）
   assert.match(
     memory,
@@ -887,7 +888,7 @@ test('手机日历点条目是原地展开抽屉，不切月份', () => {
   assert.match(createEntry, /calExpandedEntry = isOpen \? '' : entryId/, '再点一次要收起');
   assert.doesNotMatch(createEntry, /calMonth\s*=/, '点条目不该切走当前月份');
   assert.match(calendar, /cal-entry-drawer/, '抽屉容器不能删');
-  assert.match(calendar, /rvCompleteDay\(entry\.dayKey\)/, '抽屉里的标记按钮作用于这一套的 dayKey');
+  assert.doesNotMatch(calendar, /rvCompleteDay/, '标记已看过已整体移除');
 });
 
 test('PC 提醒日历点条目也是原地展开抽屉，不切回顾面板', () => {
@@ -906,20 +907,44 @@ test('PC 提醒日历点条目也是原地展开抽屉，不切回顾面板', ()
     sidebar.indexOf('function revealExpandedReminderEntry('),
   );
   assert.match(drawer, /dayMap\.get\(entry\.dayKey\)/, '抽屉内容要按 dayKey 取');
-  assert.match(drawer, /handleDailyReview\(entry\.dayKey, "complete"\)/, '标记按钮作用于这一套的 dayKey');
+  assert.doesNotMatch(drawer, /handleDailyReview/, '标记已看过已整体移除');
 
   // 状态收在 appState 里，不新增顶层 let
   assert.match(pc('renderer/state.js'), /reminderExpandedEntry:/, '展开态要进 appState');
   assert.doesNotMatch(sidebar, /^let reminderExpandedEntry/m, '不要新增顶层 let');
 });
 
-test('手机端从日历/回顾打开文章，返回要回到来源 Tab', () => {
+test('提醒不再是独立 Tab：日历改成日记面板里的弹窗入口', () => {
+  const index = pc('index.html');
+  const dom = pc('renderer/dom.js');
+  const boot = pc('renderer/boot.js');
+  const sidebar = pc('renderer/sidebar.js');
+  const review = pc('renderer/review-browser.js');
+
+  // 导航只剩 全部 / 日记 / 记忆 / 设置
+  assert.doesNotMatch(index, /id="showReminderCalendarButton"/, '提醒 Tab 按钮要删掉');
+  assert.doesNotMatch(dom, /showReminderCalendarButton/, 'dom 常量要一起删');
+  assert.doesNotMatch(boot, /setSidebarViewMode\("calendar"\)/, '不再有 calendar 视图');
+
+  // 日历视图分发与面包屑分支都该消失，渲染函数改成「返回可注入容器的视图」
+  assert.doesNotMatch(sidebar, /sidebarViewMode === "calendar"/, 'calendar 视图已并入弹窗');
+  assert.match(sidebar, /function createReminderCalendarView\(onRefresh\)/, '要改成可注入容器的视图');
+
+  // 入口在日记面板的提醒区，点开 calendar 类型的弹窗
+  assert.match(review, /review-reminder-calendar-button/, '提醒区要有日历按钮');
+  assert.match(review, /openReviewOverviewDialog\("calendar"\)/, '按钮要打开日历弹窗');
+  assert.match(review, /calendar: \{\s*\n\s*label: "提醒日历"/, '弹窗类型表要有 calendar');
+  assert.match(review, /createReminderCalendarView\(/, '弹窗要复用日历视图');
+});
+
+test('手机端从提醒日历/日记打开文章，返回要回到来源 Tab', () => {
   const appSource = app('app.js');
   const tabs = app('tabs.js');
+  const calendar = app('calendar.js');
 
   // openNoteFromTab 必须记住来源 Tab 再切笔记：详情页返回据此回到原处
   assert.match(tabs, /const originTab = activeTab;/, '打开详情前要先记住来源 Tab');
-  assert.match(tabs, /openNote\(noteId, \{ originTab \}\)/, '来源 Tab 要传给 openNote');
+  assert.match(tabs, /openNote\(noteId, \{ originTab, originCalendar: fromCalendar \}\)/, '来源 Tab 与浮层来源要传给 openNote');
 
   // 关详情统一走 closeNoteDetail：来源不是笔记就切回原 Tab，而不是一律落回列表
   const close = appSource.slice(
@@ -929,12 +954,35 @@ test('手机端从日历/回顾打开文章，返回要回到来源 Tab', () => 
   assert.match(close, /originTab !== 'notes'/, '来源不是笔记时要切回原 Tab');
   assert.match(close, /window\.NoticeNoteTabs\.switchTab\(originTab\)/);
 
+  // 从提醒日历浮层点进文章：返回时浮层要重开（含浏览器后退那条路径）
+  assert.match(close, /originCalendar && typeof calOpen === 'function'/, '返回时要把提醒日历浮层重新打开');
+  assert.match(calendar, /calClose\(\{ keepEntry: true \}\)/, '点文章时收浮层但保留展开项');
+  assert.match(calendar, /openNoteFromTab\(noteCard\.dataset\.noteId, \{ fromCalendar: true \}\)/, '要标记来源是提醒日历');
+
   // 「← 返回」与安卓物理返回键两条路径都要走同一个函数
   assert.match(appSource, /if \(!noteDetailPanel\.hidden\) \{\s*closeNoteDetail\(\);/, '系统返回键要走 closeNoteDetail');
   assert.match(appSource, /noteBackButton\.addEventListener\('click', \(\) => \{\s*closeNoteDetail\(\);/, '返回按钮要走 closeNoteDetail');
 
   // 经典脚本顶层的 const 不会挂到 window；app.js 用的是 window.NoticeNoteTabs，必须显式挂
   assert.match(tabs, /window\.NoticeNoteTabs = api;/, 'tabs.js 要显式挂 window，否则 app.js 里的 window 调用全是 undefined');
+});
+
+test('手机端提醒不再是独立 Tab：日历改成日记页里的浮层', () => {
+  const html = app('index.html');
+  const tabs = app('tabs.js');
+  const calendar = app('calendar.js');
+  const review = app('review.js');
+
+  assert.doesNotMatch(html, /data-tab="calendar"/, '提醒 Tab 按钮要删掉');
+  assert.match(html, /id="calendarSheet"/, '要有浮层容器');
+  assert.match(html, /id="calendarPanel"[^>]*calendar-sheet-panel/, '日历内容放在浮层面板里');
+  assert.doesNotMatch(tabs, /TAB_NAMES = \[[^\]]*'calendar'/, 'Tab 列表里不再有 calendar');
+  assert.match(tabs, /calendarSheet/, '返回键要能先收浮层');
+
+  assert.match(calendar, /function calOpen\(/, '要有打开浮层的入口');
+  assert.match(calendar, /function calClose\(/, '要有关闭浮层的入口');
+  assert.match(review, /rv-calendar-button/, '日记页要有提醒日历按钮');
+  assert.match(review, /addEventListener\('click', calOpen\)/, '按钮要打开浮层');
 });
 
 test('手机端界面主题：6 套极简主题与 PC 同 id，颜色只能走令牌', () => {
@@ -1089,4 +1137,47 @@ test('记忆卡 AI 判定：背面有误/不全时给替换答案，只提示不
     /suggestedBack/,
     '手机端共享库要跟着同步（npm run sync:libs）'
   );
+});
+
+test('PC 标题栏：收缩按钮在自绘标题栏里，覆盖层高度与样式表一致', () => {
+  const html = pc('index.html');
+  const main = pc('main.js');
+  const css = pc('styles.css');
+
+  // 窗口把标题栏让给页面，系统只保留最小化/最大化/关闭的覆盖层
+  assert.match(main, /titleBarStyle: 'hidden'/);
+  assert.match(main, /titleBarOverlay: \{/);
+
+  // 两处高度必须一样，否则系统按钮会和页面标题栏错位
+  const mainHeight = main.match(/const TITLEBAR_HEIGHT = (\d+);/);
+  const cssHeight = css.match(/\.app-titlebar \{[\s\S]*?height: (\d+)px;/);
+  assert.ok(mainHeight, 'main.js 要定义 TITLEBAR_HEIGHT');
+  assert.ok(cssHeight, '.app-titlebar 要写死高度');
+  assert.equal(mainHeight[1], cssHeight[1], '覆盖层高度与 .app-titlebar 高度必须一致');
+
+  // 收缩按钮在标题栏；侧栏顶部那条 .brand 横带已撤掉，工具组挪进列表区顶部
+  const titlebarStart = html.indexOf('<header class="app-titlebar"');
+  assert.ok(titlebarStart > -1, 'index.html 要有自绘标题栏');
+  const titlebar = html.slice(titlebarStart, html.indexOf('</header>'));
+  assert.match(titlebar, /id="toggleSidebarButton"/);
+  assert.doesNotMatch(html, /class="brand"/, '侧栏顶部不该再留一条只有按钮的 .brand 横带');
+  const paneStart = html.indexOf('<div class="sidebar-list-pane">');
+  assert.ok(paneStart > -1, 'index.html 要有列表区');
+  const pane = html.slice(paneStart, html.indexOf('<div id="noteList"'));
+  assert.match(pane, /<div class="sidebar-tools">/, '工具组要挂在列表区顶部');
+  assert.ok(
+    pane.indexOf('class="sidebar-tools"') < pane.indexOf('class="note-list-toolbar"'),
+    '工具组要排在面包屑上方',
+  );
+  assert.match(css, /\.sidebar\[data-view-mode="reminder"\] \.sidebar-tools/);
+  assert.match(css, /\.sidebar\[data-view-mode="memory"\] \.sidebar-tools/);
+
+  // 拖动区里的按钮要能点：按钮单独排除拖拽
+  assert.match(css, /-webkit-app-region: drag;/);
+  assert.match(css, /\.app-titlebar button \{\s*-webkit-app-region: no-drag;/);
+
+  // 深色主题下系统按钮默认是近黑的，必须按当前主题回写覆盖层颜色
+  assert.match(pc('renderer/themes.js'), /setTitleBarTheme\(\{ color, symbolColor \}\)/);
+  assert.match(pc('preload.js'), /setTitleBarTheme: \(payload\) => ipcRenderer\.invoke\('window:titlebar-theme', payload\)/);
+  assert.match(pc('ipc/window.js'), /ipcMain\.handle\('window:titlebar-theme'/);
 });

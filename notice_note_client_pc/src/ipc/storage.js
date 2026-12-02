@@ -6,6 +6,5 @@ module.exports = function registerStorageIpc(ctx) {
   ipcMain.handle('storage:choose', ctx.chooseNotesPath);
   ipcMain.handle('storage:reset', ctx.resetNotesPath);
   ipcMain.handle('settings:get', () => ctx.getAppSettings());
-  ipcMain.handle('settings:update', ctx.updateAppSettings);
   ipcMain.handle('mobile:export-package', ctx.exportMobilePackage);
 };

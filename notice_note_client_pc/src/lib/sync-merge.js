@@ -20,7 +20,7 @@
  * 3. 时间相同一律判给 PC。合并结果必须是确定的，
  *    否则两端各点一次同步会得到两种结果。
  *
- * 回顾状态（天级「已看过」锚点 + 完成事件日志）沿用同一套规则：
+ * 日记状态（天级「已看过」锚点 + 完成事件日志）沿用同一套规则：
  * 锚点按 reviewedAt 谁新用谁、平局判 PC；日志是追加型，按 id 取并集。
  */
 (function (root, factory) {
@@ -185,57 +185,6 @@
     return { entries, stats: { total: entries.length, addedFromPhone } };
   }
 
-  // 回顾锚点：key 形如 day:YYYY-MM-DD，value 是最后一次「已看过」的 ISO 时间。
-  // 手机只回传它完成过的天；谁新用谁，平局判 PC（规则 3）。
-  // adoptedDayKeys 供主进程把这些天从手动顺序里移除（与 PC 端完成回顾同语义）。
-  function mergeReviewHistory(pcHistory, phoneHistory) {
-    const pcMap = pcHistory && typeof pcHistory === 'object' && !Array.isArray(pcHistory)
-      ? pcHistory
-      : {};
-    const phoneMap = phoneHistory && typeof phoneHistory === 'object' && !Array.isArray(phoneHistory)
-      ? phoneHistory
-      : {};
-    const history = { ...pcMap };
-    const adoptedDayKeys = [];
-    for (const [key, value] of Object.entries(phoneMap)) {
-      if (!/^day:\d{4}-\d{2}-\d{2}$/.test(key) || typeof value !== 'string' || !toTime(value)) {
-        continue;
-      }
-      if (toTime(value) > toTime(pcMap[key])) {
-        history[key] = value;
-        adoptedDayKeys.push(key.slice(4));
-      }
-    }
-    return { history, adoptedDayKeys };
-  }
-
-  // 回顾事件日志：追加型，按 id 取并集（与作答历史同规则），按时间升序。
-  // 条数上限由主进程收口，这里只做合并，保持纯函数。
-  function mergeReviewLog(pcLog, phoneLog) {
-    const pcList = Array.isArray(pcLog) ? pcLog : [];
-    const phoneList = Array.isArray(phoneLog) ? phoneLog : [];
-    const merged = new Map();
-    const isValid = (item) => item && typeof item.id === 'string'
-      && /^\d{4}-\d{2}-\d{2}$/.test(item.dayKey) && typeof item.reviewedAt === 'string';
-    for (const item of pcList) {
-      if (isValid(item)) {
-        merged.set(item.id, { ...item });
-      }
-    }
-    let addedFromPhone = 0;
-    for (const item of phoneList) {
-      if (!isValid(item) || merged.has(item.id)) {
-        continue;
-      }
-      merged.set(item.id, { ...item });
-      addedFromPhone += 1;
-    }
-    const log = [...merged.values()].sort(
-      (a, b) => toTime(a.reviewedAt) - toTime(b.reviewedAt)
-    );
-    return { log, stats: { total: log.length, addedFromPhone } };
-  }
-
   // 手机端本地有、但清单里没有的 id = 应该删掉。清单必须是全量的，
   // 增量清单算不出删除，所以这里显式接收「全量 id 集合」。
   // keepIds 缺失时直接报错而不是当成空集合：当成空集合会把手机上的数据全删了。
@@ -254,8 +203,6 @@
     mergeMemoryCard,
     mergeMemoryCards,
     mergeAnswerEntries,
-    mergeReviewHistory,
-    mergeReviewLog,
     collectRemovedIds
   };
 });

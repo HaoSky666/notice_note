@@ -100,7 +100,7 @@ function loadDraftsFromStorage() {
       if (Array.isArray(tabsArray)) {
         workspaceTabs = tabsArray.filter((tab) => {
           if (!tab || !tab.type || !tab.id) return false;
-          if (tab.type === "review") return false; // 旧版本持久化的回顾 Tab，已改为视图模式
+          if (tab.type === "review") return false; // 旧版本持久化的日记 Tab，已改为视图模式
           return getWorkspaceTabResource(tab) !== null;
         });
       }
@@ -138,7 +138,7 @@ function hasTodayPendingReminder(note) {
   if (dueRecords.length === 0) {
     return false;
   }
-  // 提醒按天：这篇笔记属于今天要回顾的那一套，才显示今日标记
+  // 提醒按天：这篇笔记属于今天要提醒的那一天，才显示今日标记
   const dayKey = getNoteReviewDayKey(note);
   return Boolean(dayKey) && dueRecords.some((record) => record.dayKey === dayKey);
 }

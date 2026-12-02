@@ -47,20 +47,22 @@
       </article>
     </section>
 
-    <section id="calendarPanel" class="tab-panel" hidden></section>
     <section id="reviewPanel" class="tab-panel" hidden></section>
     <section id="memoryPanel" class="tab-panel" hidden></section>
   </main>
+
+  <!-- 提醒日历：不再是独立 Tab，从日记页点「提醒日历」按钮弹出 -->
+  <div id="calendarSheet" class="calendar-sheet" hidden>
+    <div class="calendar-sheet-backdrop" data-calendar-close="1"></div>
+    <section id="calendarPanel" class="calendar-sheet-panel" role="dialog" aria-modal="true" aria-label="提醒日历"></section>
+  </div>
 
   <nav id="tabBar" class="tab-bar" aria-label="主导航">
     <button class="tab-item is-active" data-tab="notes" type="button" aria-current="page">
       <span class="tab-icon" aria-hidden="true">📄</span>笔记
     </button>
-    <button class="tab-item" data-tab="calendar" type="button">
-      <span class="tab-icon" aria-hidden="true">📅</span>日历
-    </button>
     <button class="tab-item" data-tab="review" type="button">
-      <span class="tab-icon" aria-hidden="true">🔁</span>回顾
+      <span class="tab-icon" aria-hidden="true">📔</span>日记
     </button>
     <button class="tab-item" data-tab="memory" type="button">
       <span class="tab-icon" aria-hidden="true">🧠</span>记忆
@@ -160,7 +162,6 @@
   <script src="./lib/shared/sm2-scheduler.js?v=1"></script>
   <script src="./lib/shared/memory-card-store.js?v=1"></script>
   <script src="./lib/shared/ai-judge.js?v=1"></script>
-  <script src="./lib/shared/review-queue.js?v=1"></script>
   <script src="./lib/shared/day-index.js?v=2"></script>
   <script src="./lib/shared/sync-merge.js?v=1"></script>
   <script src="./lib/sync-plan.js?v=1"></script>

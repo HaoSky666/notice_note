@@ -149,10 +149,10 @@ const NoticeNoteStore = (() => {
   }
 
   // ---- 待回传变更（dirty）----
-  // 手机是纯客户端：本地只改卡片调度、作答历史、回顾状态三类。
+  // 手机是纯客户端：本地只改卡片调度与作答历史两类。
   // 改动先记在这里，同步时先 POST /api/merge 回传，成功后清空，再拉权威清单。
   function emptyDirty() {
-    return { cardIds: [], answerIds: [], reviewDays: [], reviewLogIds: [] };
+    return { cardIds: [], answerIds: [] };
   }
 
   function getDirty() {
@@ -163,9 +163,7 @@ const NoticeNoteStore = (() => {
       }
       return {
         cardIds: Array.isArray(raw.cardIds) ? raw.cardIds : [],
-        answerIds: Array.isArray(raw.answerIds) ? raw.answerIds : [],
-        reviewDays: Array.isArray(raw.reviewDays) ? raw.reviewDays : [],
-        reviewLogIds: Array.isArray(raw.reviewLogIds) ? raw.reviewLogIds : []
+        answerIds: Array.isArray(raw.answerIds) ? raw.answerIds : []
       };
     } catch {
       return emptyDirty();
@@ -193,8 +191,7 @@ const NoticeNoteStore = (() => {
 
   function hasDirty() {
     const dirty = getDirty();
-    return dirty.cardIds.length + dirty.answerIds.length
-      + dirty.reviewDays.length + dirty.reviewLogIds.length > 0;
+    return dirty.cardIds.length + dirty.answerIds.length > 0;
   }
 
   // ---- 同步连接信息（localStorage）----

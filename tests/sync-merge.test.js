@@ -4,8 +4,6 @@ const {
   mergeMemoryCard,
   mergeMemoryCards,
   mergeAnswerEntries,
-  mergeReviewHistory,
-  mergeReviewLog,
   collectRemovedIds
 } = require('../notice_note_client_pc/src/lib/sync-merge');
 
@@ -170,55 +168,4 @@ test('collectRemovedIds 缺少清单时直接报错，绝不把本地全删', ()
   // 当成空集合的后果是手机上的笔记全被清掉，宁可同步失败也不能静默清库
   assert.throws(() => collectRemovedIds(['a'], undefined), TypeError);
   assert.throws(() => collectRemovedIds(['a'], null), TypeError);
-});
-
-test('回顾锚点谁新用谁：手机完成更晚的天被采纳，并报告 dayKey', () => {
-  const { history, adoptedDayKeys } = mergeReviewHistory(
-    { 'day:2026-11-10': '2026-11-10T09:00:00.000Z', 'day:2026-11-12': '2026-11-12T09:00:00.000Z' },
-    { 'day:2026-11-10': '2026-11-11T20:00:00.000Z', 'day:2026-11-12': '2026-11-11T08:00:00.000Z' }
-  );
-  // 11-10 手机更晚 → 采纳；11-12 PC 更晚 → 保持 PC
-  assert.equal(history['day:2026-11-10'], '2026-11-11T20:00:00.000Z');
-  assert.equal(history['day:2026-11-12'], '2026-11-12T09:00:00.000Z');
-  assert.deepEqual(adoptedDayKeys, ['2026-11-10']);
-});
-
-test('回顾锚点时间相同判给 PC，手机没看过的天不受影响', () => {
-  const same = '2026-11-15T09:00:00.000Z';
-  const { history, adoptedDayKeys } = mergeReviewHistory(
-    { 'day:2026-11-10': same, 'day:2026-11-11': '2026-11-11T09:00:00.000Z' },
-    { 'day:2026-11-10': same }
-  );
-  assert.equal(history['day:2026-11-10'], same);
-  assert.equal(history['day:2026-11-11'], '2026-11-11T09:00:00.000Z');
-  assert.deepEqual(adoptedDayKeys, []);
-});
-
-test('回顾锚点只收合法的天级键与时间，脏数据直接忽略', () => {
-  const { history, adoptedDayKeys } = mergeReviewHistory(
-    {},
-    {
-      'day:2026-11-10': '2026-11-10T09:00:00.000Z',
-      'day:not-a-date': '2026-11-10T09:00:00.000Z',
-      'note:abc': '2026-11-10T09:00:00.000Z',
-      'day:2026-11-11': '不是时间',
-      'day:2026-11-12': 123
-    }
-  );
-  assert.deepEqual(Object.keys(history), ['day:2026-11-10']);
-  assert.deepEqual(adoptedDayKeys, ['2026-11-10']);
-});
-
-test('回顾日志按 id 取并集、按时间正序，重复 id 不重复计数', () => {
-  const { log, stats } = mergeReviewLog(
-    [{ id: 'r1', dayKey: '2026-11-10', reviewedAt: '2026-11-10T09:00:00.000Z' }],
-    [
-      { id: 'r2', dayKey: '2026-11-11', reviewedAt: '2026-11-11T09:00:00.000Z' },
-      { id: 'r1', dayKey: '2026-11-10', reviewedAt: '2026-11-10T09:00:00.000Z' },
-      { id: 'bad', dayKey: '乱写', reviewedAt: '2026-11-11T09:00:00.000Z' }
-    ]
-  );
-  assert.deepEqual(log.map((item) => item.id), ['r1', 'r2']);
-  assert.equal(stats.addedFromPhone, 1);
-  assert.equal(stats.total, 2);
 });

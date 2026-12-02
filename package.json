@@ -1,7 +1,7 @@
 {
   "name": "notice-note",
   "version": "1.1.0",
-  "description": "本地优先的 Markdown 笔记工具：按内容天归档、天级复习提醒与每日回顾",
+  "description": "本地优先的 Markdown 笔记工具：按天归档的日记与提醒",
   "main": "notice_note_client_pc/src/main.js",
   "scripts": {
     "start:pc": "electron --no-deprecation .",

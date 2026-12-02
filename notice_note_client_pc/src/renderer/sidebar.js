@@ -1,12 +1,12 @@
-// 侧边栏：文件夹树、文件列表、日历、每日回顾、移动对话框
+// 侧边栏：文件夹树、文件列表、提醒日历、日记、移动对话框
 // 注意：本文件为经典脚本，顶层 const/let 处于页面全局词法环境，跨文件共享；请勿重复声明同名标识符。
 function setSidebarCollapsed(isCollapsed) {
   sidebar.classList.toggle("is-collapsed", isCollapsed);
   const toggleText = isCollapsed ? "显示笔记列表" : "隐藏笔记列表";
   toggleSidebarButton.title = toggleText;
   toggleSidebarButton.setAttribute("aria-label", toggleText);
-  showSidebarButton.title = "显示笔记列表";
-  showSidebarButton.setAttribute("aria-label", "显示笔记列表");
+  // 按钮在标题栏里常驻：收起时图标翻个方向，不用再在窄轨里放第二个按钮
+  toggleSidebarButton.classList.toggle("is-collapsed", isCollapsed);
   writeBooleanSetting(SIDEBAR_COLLAPSED_KEY, isCollapsed);
 }
 function setSidebarWidth(width) {
@@ -167,7 +167,7 @@ function resolveFolderIdByNamePath(names, sourceFolders = folders) {
 // ---------- 侧边栏手动顺序 ----------
 // 目录 / 笔记 / 资源文件三组各自可以拖拽排序，但分组本身不变：
 // 目录永远排在最上面，其次是笔记，最后是资源文件。
-// 顺序存在 config.json 的 sidebarOrder 里；数组为空时完全按默认规则（笔记还带今日回顾置顶）。
+// 顺序存在 config.json 的 sidebarOrder 里；数组为空时完全按默认规则（文件夹扫描序 / 笔记创建时间 / 资源扫描序）。
 
 function getSidebarOrderIds(kind) {
   const order = appSettings?.sidebarOrder?.[kind];
@@ -250,15 +250,13 @@ function bindSidebarReorder(item, kind, id) {
   });
 }
 
-// 标题栏的两个小按钮：分别打开「回顾顺序」「提醒排期」弹窗。
-// 有内容时在角上带一个数字，不点开也知道还剩几套、几个提醒。
+// 标题栏的「排期」小按钮：打开提醒排期弹窗。
+// 有未完成提醒时在角上带一个数字，不点开也知道还剩几个。
 function createReviewOverviewButton(text, label, kind) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "review-overview-trigger";
-  const count = kind === "queue"
-    ? (Array.isArray(appSettings?.reviewQueue) ? appSettings.reviewQueue.length : 0)
-    : (appSettings?.dayReminders || []).filter((record) => !record.done).length;
+  const count = (appSettings?.dayReminders || []).filter((record) => !record.done).length;
 
   const caption = document.createElement("span");
   caption.textContent = text;
@@ -282,7 +280,7 @@ function createReviewOverviewButton(text, label, kind) {
 function renderBreadcrumb() {
   breadcrumb.innerHTML = "";
   if (noteListSearch) {
-    noteListSearch.hidden = ["calendar", "memory"].includes(sidebarViewMode);
+    noteListSearch.hidden = sidebarViewMode === "memory";
   }
 
   if (sidebarViewMode === "memory") {
@@ -295,34 +293,31 @@ function renderBreadcrumb() {
   }
 
   if (sidebarViewMode === "reminder") {
-    const reminderBtn = document.createElement("button");
-    reminderBtn.className = "breadcrumb-item breadcrumb-root active";
-    reminderBtn.textContent = "回顾";
-    reminderBtn.title = ".study_notice 文件夹中的回顾文件";
+    const reviewBtn = document.createElement("button");
+    reviewBtn.className = "breadcrumb-item breadcrumb-root active";
+    reviewBtn.textContent = "日记";
+    reviewBtn.title = ".study_notice 文件夹中的日记";
     const helpWrap = document.createElement("div");
     helpWrap.className = "daily-review-help-wrap";
     const helpButton = document.createElement("button");
     helpButton.className = "daily-review-help-button";
     helpButton.type = "button";
     helpButton.textContent = "?";
-    helpButton.title = "查看回顾说明";
-    helpButton.setAttribute("aria-label", "查看回顾说明");
+    helpButton.title = "查看日记说明";
+    helpButton.setAttribute("aria-label", "查看日记说明");
     helpButton.setAttribute("aria-expanded", "false");
     const rules = document.createElement("section");
     rules.className = "daily-review-rules";
     rules.hidden = true;
     rules.innerHTML = `
-      <strong>回顾说明</strong>
+      <strong>日记说明</strong>
       <ol>
-        <li>这里展示 .study_notice 回顾文件夹中的全部文件（含子文件夹），不在「全部」中显示。</li>
-        <li>把文件放进 .study_notice 文件夹，即可加入回顾。</li>
-        <li>在下方「提醒」里给这一整套内容排复习日，到那天会提醒这一天的全部文件。</li>
-        <li>「自动排期」一次排好第 2、3、7、15、30 天（当天算第 1 天）；已提醒过的日期会标灰。</li>
-        <li>标题栏的「顺序」「排期」两个按钮：前者看接下来会按什么顺序推，可以顶/上移/下移；后者看已排的复习日，可以直接改日期或取消。</li>
-        <li>手动排的复习日与每日自动回顾是两套独立安排，可能同一天各推一次。</li>
-        <li>每日自动回顾在周一至周五生效，“明天再看”的内容可延续到周末。</li>
-        <li>提醒结束会按天记作一次接触时间，避免隔天被当成从未看过而重复推送。</li>
-        <li>当天选择保持不变；完成回顾后记录时间，明天再看则下次优先。</li>
+        <li>这里展示 .study_notice 文件夹中的全部文件（含子文件夹），不在「全部」中显示。</li>
+        <li>把文件放进 .study_notice 文件夹，即可加入日记。</li>
+        <li>在下方「提醒」里选一个日期，到那天会提醒你查看这一天的全部内容。</li>
+        <li>「提醒」右侧的「日历」按钮：按月查看哪天排了提醒，点条目能展开当天的内容。</li>
+        <li>标题栏的「排期」按钮：查看已排的提醒日，可以直接改日期或取消。</li>
+        <li>「归到」用来自定义这天归到哪一天；不改则按创建时间归天。</li>
       </ol>
     `;
     helpButton.addEventListener("click", (event) => {
@@ -332,20 +327,11 @@ function renderBreadcrumb() {
     });
     rules.addEventListener("click", (event) => event.stopPropagation());
     helpWrap.append(helpButton, rules);
-    // 回顾顺序与提醒排期内容较长，侧边栏放不下，改成这两个小按钮各开一个弹窗。
     breadcrumb.append(
-      reminderBtn,
-      createReviewOverviewButton("顺序", "回顾顺序", "queue"),
+      reviewBtn,
       createReviewOverviewButton("排期", "提醒排期", "schedule"),
       helpWrap,
     );
-    return;
-  }
-  if (sidebarViewMode === "calendar") {
-    const calendarBtn = document.createElement("button");
-    calendarBtn.className = "breadcrumb-item breadcrumb-root active";
-    calendarBtn.textContent = "提醒日历";
-    breadcrumb.append(calendarBtn);
     return;
   }
 
@@ -414,21 +400,27 @@ function getChildFolderCount(folderId) {
     (folder) => folder.parentId === folderId && !folder.isReviewFolder,
   ).length;
 }
-// 日历条目统一口径：一条 = 某个日期要看「dayKey 那一套内容」
-// kind: reminder 手动排的复习日 / today 今日自动回顾 / reviewed 历史上已回顾过
-// 数据统一走 day-index.js 的共享索引，避免日历与回顾面板各算一套。
+// 提醒日历条目：一条 = 某个日期要去看「dayKey 那一天的日记」。
+// 数据统一走 day-index.js 的共享索引，避免日历与日记面板各算一套。
 function getCalendarReminderEntries() {
   return buildCalendarEntries(
     {
       notes,
       resourceFiles,
       dayReminders: appSettings?.dayReminders || [],
-      dayReviewLog: appSettings?.dayReviewLog || [],
     },
     toLocalDateKey(new Date()),
   );
 }
-function renderReminderCalendar(restoreScrollTop = 0) {
+// 提醒日历：月历 + 当天安排。侧栏的「提醒」Tab 已并入日记面板，现在只在弹窗里显示。
+// onRefresh 交给调用方重绘（弹窗自己保存恢复滚动位置），不再直接操作 noteList。
+function createReminderCalendarView(onRefresh) {
+  const fragment = document.createDocumentFragment();
+  const refresh = () => {
+    if (typeof onRefresh === "function") {
+      onRefresh();
+    }
+  };
   const entries = getCalendarReminderEntries();
   const entriesByDate = new Map();
   for (const entry of entries) {
@@ -436,12 +428,8 @@ function renderReminderCalendar(restoreScrollTop = 0) {
     current.push(entry);
     entriesByDate.set(entry.date, current);
   }
-  // 抽屉里的内容来自共享索引：与回顾面板同源，不再单独算一套。
+  // 抽屉里的内容来自共享索引：与日记面板同源，不再单独算一套。
   const dayMap = getReviewDayMap();
-  // 只要这套内容历史上被回顾过，按钮就换成「再次标记」
-  const reviewedDayKeys = new Set(
-    entries.filter((entry) => entry.kind === "reviewed").map((entry) => entry.dayKey),
-  );
 
   const calendar = document.createElement("section");
   calendar.className = "reminder-calendar";
@@ -467,7 +455,7 @@ function renderReminderCalendar(restoreScrollTop = 0) {
     );
     selectedReminderDate = toLocalDateKey(reminderCalendarMonth);
     reminderExpandedEntry = "";
-    renderNoteList();
+    refresh();
   });
   nextButton.addEventListener("click", () => {
     reminderCalendarMonth = new Date(
@@ -477,7 +465,7 @@ function renderReminderCalendar(restoreScrollTop = 0) {
     );
     selectedReminderDate = toLocalDateKey(reminderCalendarMonth);
     reminderExpandedEntry = "";
-    renderNoteList();
+    refresh();
   });
   header.append(previousButton, monthTitle, nextButton);
 
@@ -511,14 +499,6 @@ function renderReminderCalendar(restoreScrollTop = 0) {
     dayButton.classList.toggle("is-today", dateKey === todayKey);
     dayButton.classList.toggle("is-selected", dateKey === selectedReminderDate);
     dayButton.classList.toggle("has-reminder", dateEntries.length > 0);
-    dayButton.classList.toggle(
-      "has-daily-review",
-      dateEntries.some((entry) => entry.kind === "today"),
-    );
-    dayButton.classList.toggle(
-      "has-review-history",
-      dateEntries.some((entry) => entry.kind === "reviewed"),
-    );
     dayButton.setAttribute(
       "aria-label",
       `${month + 1} 月 ${day} 日，${dateEntries.length} 项安排`,
@@ -534,7 +514,7 @@ function renderReminderCalendar(restoreScrollTop = 0) {
     dayButton.addEventListener("click", () => {
       selectedReminderDate = dateKey;
       reminderExpandedEntry = "";
-      renderNoteList();
+      refresh();
     });
     grid.append(dayButton);
   }
@@ -548,10 +528,10 @@ function renderReminderCalendar(restoreScrollTop = 0) {
     reminderCalendarMonth = new Date(today.getFullYear(), today.getMonth(), 1);
     selectedReminderDate = toLocalDateKey(today);
     reminderExpandedEntry = "";
-    renderNoteList();
+    refresh();
   });
   calendar.append(header, weekdays, grid, todayButton);
-  noteList.append(calendar);
+  fragment.append(calendar);
 
   const selectedEntries = entriesByDate.get(selectedReminderDate) || [];
   const details = document.createElement("section");
@@ -566,37 +546,34 @@ function renderReminderCalendar(restoreScrollTop = 0) {
   if (selectedEntries.length === 0) {
     const empty = document.createElement("p");
     empty.className = "reminder-calendar-empty";
-    empty.textContent = "当天没有提醒或回顾";
+    empty.textContent = "当天没有提醒";
     details.append(empty);
   } else {
     const entryList = document.createElement("div");
     entryList.className = "reminder-calendar-entries";
     for (const entry of selectedEntries) {
-      entryList.append(createReminderEntry(entry));
+      entryList.append(createReminderEntry(entry, refresh));
       if (reminderExpandedEntry === reminderEntryId(entry)) {
-        entryList.append(createReminderEntryDrawer(entry, dayMap, reviewedDayKeys));
+        entryList.append(createReminderEntryDrawer(entry, dayMap));
       }
     }
     details.append(entryList);
   }
-  noteList.append(details);
-
-  // 原地展开不该让侧边栏跳回顶部：还原原来的滚动位置，再把抽屉带进视口
-  noteList.scrollTop = restoreScrollTop;
-  revealExpandedReminderEntry();
+  fragment.append(details);
+  return fragment;
 }
 
 function reminderEntryId(entry) {
   return `${entry.date}|${entry.kind}|${entry.dayKey}`;
 }
 
-// 条目 = 一行「哪一套 + 状态」，点击原地展开抽屉（与手机端同一套交互）。
-// 不再跳到回顾面板：换视图会丢掉日历上下文，来回翻月份很烦。
-function createReminderEntry(entry) {
+// 条目 = 一行「哪一天的日记 + 提醒状态」，点击原地展开抽屉（与手机端同一套交互）。
+// 不跳到日记面板：换视图会丢掉日历上下文，来回翻月份很烦。
+function createReminderEntry(entry, onToggle) {
   const entryId = reminderEntryId(entry);
   const isOpen = reminderExpandedEntry === entryId;
   const item = document.createElement("button");
-  item.className = `reminder-calendar-entry${entry.kind === "today" ? " is-daily-review" : ""}`;
+  item.className = "reminder-calendar-entry";
   item.type = "button";
   item.classList.toggle("is-open", isOpen);
   item.setAttribute("aria-expanded", String(isOpen));
@@ -604,37 +581,34 @@ function createReminderEntry(entry) {
   const head = document.createElement("div");
   head.className = "reminder-calendar-entry-head";
   const title = document.createElement("strong");
-  title.textContent = `${formatReviewDayShort(entry.dayKey)} 那一套`;
+  title.textContent = `${formatReviewDayShort(entry.dayKey)}的日记`;
   const chevron = document.createElement("i");
   chevron.className = "reminder-calendar-entry-chevron";
   chevron.setAttribute("aria-hidden", "true");
   head.append(title, chevron);
 
   const folderPath = document.createElement("span");
-  folderPath.textContent = "回顾面板 · 一整天内容";
+  folderPath.textContent = "日记 · 一整天内容";
 
   const meta = document.createElement("span");
-  if (entry.kind === "today") {
-    meta.className = "daily-review-calendar-meta";
-    meta.textContent = "今日回顾";
-  } else if (entry.kind === "reviewed") {
-    meta.className = "is-done";
-    meta.textContent = `已回顾 · ${formatListDateTime(entry.reviewedAt)}`;
-  } else {
-    meta.className = entry.done ? "is-done" : "";
-    meta.textContent = entry.done ? "已提醒" : "待提醒";
-  }
+  meta.className = entry.done ? "reminder-calendar-entry-status is-done" : "reminder-calendar-entry-status";
+  meta.textContent = entry.done ? "已提醒" : "待提醒";
 
   item.append(head, folderPath, meta);
   item.addEventListener("click", () => {
     reminderExpandedEntry = isOpen ? "" : entryId;
-    renderNoteList();
+    if (typeof onToggle === "function") {
+      onToggle();
+    } else {
+      renderNoteList();
+    }
   });
   return item;
 }
 
-// 抽屉内容 = 这一套的具体文件（与回顾面板当天列表同一批卡片）
-function createReminderEntryDrawer(entry, dayMap, reviewedDayKeys) {
+// 抽屉内容 = 这一天的具体文件（与日记面板当天列表同一批卡片）
+// 点开具体文件后顺手收掉弹窗，不然它一直盖在正文上。
+function createReminderEntryDrawer(entry, dayMap) {
   const drawer = document.createElement("div");
   drawer.className = "reminder-calendar-entry-drawer";
 
@@ -644,7 +618,7 @@ function createReminderEntryDrawer(entry, dayMap, reviewedDayKeys) {
   if (dayNotes.length === 0 && dayFiles.length === 0) {
     const empty = document.createElement("p");
     empty.className = "reminder-calendar-entry-empty";
-    empty.textContent = "这一套的内容已经不在了。";
+    empty.textContent = "这一天的内容已经不在了。";
     drawer.append(empty);
     return drawer;
   }
@@ -675,8 +649,10 @@ function createReminderEntryDrawer(entry, dayMap, reviewedDayKeys) {
           meta: `修改 ${formatListDateTime(note.updatedAt)}`,
           badge: (note.fileType || "md").toUpperCase(),
           active: note.id === activeNoteId,
-          isDailyReview: note.isDailyReview,
-          onClick: () => selectNote(note.id).catch((error) => window.showErrorToast?.(error, "操作失败")),
+          onClick: () => {
+            closeReviewOverviewDialog();
+            selectNote(note.id).catch((error) => window.showErrorToast?.(error, "操作失败"));
+          },
           entry: { type: "note", id: note.id },
         }),
       );
@@ -689,7 +665,10 @@ function createReminderEntryDrawer(entry, dayMap, reviewedDayKeys) {
           badge: file.typeLabel,
           active: file.id === activeResourceId || file.id === activePdfId,
           onClick: file.canOpen
-            ? () => selectResourceFile(file.id).catch((error) => window.showErrorToast?.(error, "操作失败"))
+            ? () => {
+              closeReviewOverviewDialog();
+              selectResourceFile(file.id).catch((error) => window.showErrorToast?.(error, "操作失败"));
+            }
             : null,
           entry: { type: "file", id: file.id },
         }),
@@ -697,48 +676,15 @@ function createReminderEntryDrawer(entry, dayMap, reviewedDayKeys) {
     }
   }
   drawer.append(fileList);
-
-  const actions = document.createElement("div");
-  actions.className = "reminder-calendar-entry-actions";
-  const isTodayReview = entry.kind === "today";
-  const markButton = document.createElement("button");
-  markButton.type = "button";
-  // 与回顾面板同一套分级：今日回顾日给主按钮，其他日子弱化成「已看过」
-  markButton.className = isTodayReview
-    ? "review-panel-complete-button"
-    : "review-panel-complete-button is-secondary";
-  if (isTodayReview) {
-    markButton.textContent = "✓ 完成回顾";
-  } else {
-    markButton.textContent = reviewedDayKeys.has(entry.dayKey)
-      ? "再次标记已看过"
-      : "标记这一天已看过";
-  }
-  markButton.addEventListener("click", async () => {
-    markButton.disabled = true;
-    try {
-      await window.noticeNote.handleDailyReview(entry.dayKey, "complete");
-      appSettings = await window.noticeNote.getSettings();
-      renderNoteList();
-      window.showToast?.(
-        isTodayReview ? "已标记完成回顾" : "已标记这一天看过了",
-        "success",
-      );
-    } catch (error) {
-      window.showErrorToast?.(error, "标记失败");
-      markButton.disabled = false;
-    }
-  });
-  actions.append(markButton);
-  drawer.append(actions);
   return drawer;
 }
 
-function revealExpandedReminderEntry() {
+function revealExpandedReminderEntry(scope) {
   if (!reminderExpandedEntry) {
     return;
   }
-  const drawer = noteList.querySelector(".reminder-calendar-entry-drawer");
+  const root = scope || document;
+  const drawer = root.querySelector(".reminder-calendar-entry-drawer");
   if (!drawer || typeof drawer.scrollIntoView !== "function") {
     return;
   }
@@ -746,19 +692,11 @@ function revealExpandedReminderEntry() {
     drawer.scrollIntoView({ block: "nearest", behavior: "smooth" });
   });
 }
-function createDailyReviewLastTime(target) {
-  const lastTime = document.createElement("span");
-  lastTime.className = "daily-review-last-time";
-  lastTime.textContent = target.dailyReviewLastReviewedAt
-    ? `上次回顾：${formatListDateTime(target.dailyReviewLastReviewedAt)}`
-    : "上次回顾：尚未完成";
-  return lastTime;
-}
-// 侧边栏回顾模式：当天文件紧凑列表（与主区回顾浏览器同步）
-// 翻页/日历/归天操作都在主区回顾浏览器里，这里只提供当天的快速入口。
+// 侧边栏日记模式：当天文件紧凑列表（与主区日记面板同步）
+// 翻页/日历/归天操作都在主区日记面板里，这里只提供当天的快速入口。
 function renderReviewSidebar(filteredNotes, filteredResources, searchKeyword) {
   if (searchKeyword) {
-    // 搜索时展示全部回顾文件的简洁列表
+    // 搜索时展示全部日记文件的简洁列表
     for (const note of filteredNotes) {
       noteList.append(
         createReviewDayItem({
@@ -788,19 +726,19 @@ function renderReviewSidebar(filteredNotes, filteredResources, searchKeyword) {
     if (filteredNotes.length + filteredResources.length === 0) {
       const empty = document.createElement("p");
       empty.className = "note-list-empty";
-      empty.textContent = "没有找到标题或正文匹配的回顾内容";
+      empty.textContent = "没有找到标题或正文匹配的日记内容";
       noteList.append(empty);
     }
     return;
   }
 
-  // 非搜索：侧边栏显示整个回顾面板（月历 + 当天文件 + 当天操作）
+  // 非搜索：侧边栏显示整个日记面板（月历 + 当天文件 + 当天操作）
   if (typeof renderReviewSidebarPanel === "function") {
     noteList.append(renderReviewSidebarPanel());
   }
 }
 
-function createReviewDayItem({ label, meta, badge, active, isDailyReview, onClick, extra, entry, drag }) {
+function createReviewDayItem({ label, meta, badge, active, onClick, extra, entry, drag }) {
   const item = document.createElement("div");
   item.className = `note-item review-side-item${active ? " active" : ""}`;
   // 带上身份标记，右键菜单才能解析出「这一项」而不是当成空白区
@@ -827,7 +765,7 @@ function createReviewDayItem({ label, meta, badge, active, isDailyReview, onClic
   badgeEl.textContent = badge;
   titleRow.append(title, badgeEl);
   if (drag) {
-    // 只有回顾面板的「当天文件」才挂手柄：搜索结果那种平铺列表没有排序语义。
+    // 只有日记面板的「当天文件」才挂手柄：搜索结果那种平铺列表没有排序语义。
     const dragHandle = document.createElement("span");
     dragHandle.className = "note-drag-handle";
     dragHandle.textContent = "⋮⋮";
@@ -850,12 +788,6 @@ function createReviewDayItem({ label, meta, badge, active, isDailyReview, onClic
   const metaRow = document.createElement("div");
   metaRow.className = "review-side-meta";
   metaRow.textContent = meta;
-  if (isDailyReview) {
-    const dailyBadge = document.createElement("span");
-    dailyBadge.className = "daily-review-badge";
-    dailyBadge.textContent = "今日回顾";
-    metaRow.append(dailyBadge);
-  }
 
   item.append(titleRow, metaRow);
   if (extra) {
@@ -877,14 +809,7 @@ function renderNoteList() {
   const filteredNotes = getFilteredNotes();
   const filteredResources = getFilteredResources();
 
-  // 日历在重绘时要保住滚动位置（展开抽屉常发生在下半屏），其他视图不需要
-  const restoreScrollTop = sidebarViewMode === "calendar" ? noteList.scrollTop : 0;
   noteList.innerHTML = "";
-
-  if (sidebarViewMode === "calendar") {
-    renderReminderCalendar(restoreScrollTop);
-    return;
-  }
 
   if (sidebarViewMode === "reminder") {
     renderReviewSidebar(filteredNotes, filteredResources, searchKeyword);
@@ -1089,10 +1014,8 @@ function renderNoteList() {
     noteList.append(item);
   }
 
-  let orderedNotes = sortNotes(filteredNotes).sort((a, b) => {
-    return Number(Boolean(b.isDailyReview)) - Number(Boolean(a.isDailyReview));
-  });
-  // 手动排过顺序就整体按它来（今日回顾也参与），没排过才保留「今日回顾置顶」。
+  let orderedNotes = sortNotes(filteredNotes);
+  // 手动排过顺序就整体按它来，没排过保持创建时间倒序。
   orderedNotes = sortBySidebarOrder(orderedNotes, "notes", (note) => note.id);
   for (const note of orderedNotes) {
     const item = document.createElement("button");
@@ -1140,14 +1063,6 @@ function renderNoteList() {
       todayBadge.textContent = "今日";
       todayBadge.title = "今天有提醒";
       badgeRow.append(todayBadge);
-    }
-
-    if (note.isDailyReview) {
-      const dailyReviewBadge = document.createElement("span");
-      dailyReviewBadge.className = "daily-review-badge";
-      dailyReviewBadge.textContent = "今日回顾";
-      dailyReviewBadge.title = "今天选中的每日回顾内容";
-      badgeRow.append(dailyReviewBadge);
     }
 
     if (isActiveNote) {
@@ -1216,9 +1131,7 @@ function renderNoteList() {
   }
 
   const orderedResources = sortBySidebarOrder(
-    [...filteredResources].sort((a, b) => {
-      return Number(Boolean(b.isDailyReview)) - Number(Boolean(a.isDailyReview));
-    }),
+    filteredResources,
     "files",
     (file) => file.id,
   );
@@ -1277,13 +1190,6 @@ function renderNoteList() {
     meta.textContent = `${formatFileSize(file.size)} · 修改：${formatListDateTime(file.updatedAt)}`;
 
     titleRow.append(dragHandle, title);
-    if (file.isDailyReview) {
-      const dailyReviewBadge = document.createElement("span");
-      dailyReviewBadge.className = "daily-review-badge";
-      dailyReviewBadge.textContent = "今日回顾";
-      dailyReviewBadge.title = "今天选中的每日回顾内容";
-      badgeRow.append(dailyReviewBadge);
-    }
     titleRow.append(badge);
     item.append(titleRow);
     if (badgeRow.childElementCount > 0) {
@@ -1304,7 +1210,7 @@ function renderNoteList() {
 }
 function selectFolder(folderId) {
   // 走统一的视图切换：这里原先手写了一遍 sidebarViewMode 与按钮态，
-  // 漏了 data-view-mode，导致从日历/回顾点「全部文件」回来时
+  // 漏了 data-view-mode，导致从提醒/日记点「全部文件」回来时
   // 侧栏仍带着 calendar/reminder 标记，顶部工具组被 CSS 一直藏着。
   setSidebarViewMode("all", false);
   activeFolderId = folderId;
@@ -1350,17 +1256,13 @@ async function openFolderWithAccessCheck(folderId) {
 }
 function setSidebarViewMode(mode, shouldRender = true) {
   clearNoteListSearch();
-  sidebarViewMode = ["calendar", "reminder", "memory"].includes(mode) ? mode : "all";
+  sidebarViewMode = ["reminder", "memory"].includes(mode) ? mode : "all";
   // 顶部工具组（刷新 / 定位 / 草稿 / 新建）只服务「全部」列表，
-  // 日历、回顾与记忆各自的入口在面板里，这里靠这个标记在 CSS 里整组收起。
+  // 提醒、日记与记忆各自的入口在面板里，这里靠这个标记在 CSS 里整组收起。
   if (sidebar) {
     sidebar.dataset.viewMode = sidebarViewMode;
   }
   showAllFilesButton.classList.toggle("is-active", sidebarViewMode === "all");
-  showReminderCalendarButton.classList.toggle(
-    "is-active",
-    sidebarViewMode === "calendar",
-  );
   showDailyReviewButton.classList.toggle(
     "is-active",
     sidebarViewMode === "reminder",

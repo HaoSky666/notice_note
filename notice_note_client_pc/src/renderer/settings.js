@@ -147,9 +147,6 @@ async function testAiJudgeConnection() {
 }
 function renderSettings() {
   applyInterfaceTheme(getInterfaceTheme());
-  dailyReviewEnabledInput.checked = appSettings?.dailyReviewEnabled !== false;
-  dailyReviewCurrentTitle.textContent =
-    appSettings?.dailyReviewTitle || "今天暂无可回顾文件";
   renderStorageInfo();
   renderAiJudgeSettings();
   renderSyncSettings();

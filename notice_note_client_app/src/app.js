@@ -37,7 +37,7 @@ const {
 
 const NAVIGATION_STATE_KEY = 'notice-note-mobile-state';
 // 数据库、附件 URL 缓存、待回传变更统一由 store.js（NoticeNoteStore）管理，
-// 这里复用同一份实例，日历/回顾/记忆 Tab 与同步客户端也从那里取数据。
+// 这里复用同一份实例，提醒/日记/记忆 Tab 与同步客户端也从那里取数据。
 const SNAPSHOT_STORE = NoticeNoteStore.SNAPSHOT_STORE;
 const ASSET_STORE = NoticeNoteStore.ASSET_STORE;
 let library = null;
@@ -48,6 +48,8 @@ let exitPromptTimer = null;
 let activeNote = null;
 // 从哪个 Tab 打开的笔记详情：日历 / 回顾里点文章，返回要回到原 Tab，而不是笔记列表。
 let noteOriginTab = 'notes';
+// 从提醒日历浮层点进来的：返回时把浮层重新打开，别让人再点一次按钮
+let noteOriginCalendar = false;
 // 打开前的滚动位置，返回时还原（回顾页没有展开态，靠它停在原处）。
 let noteOriginScrollY = 0;
 let isHandlingSystemBack = false;
@@ -178,7 +180,7 @@ function isNotesTabActive() {
 
 function showContentPanel() {
   // 回到前台（resumeMobileSession）、同步落库后的刷新都会走这里。
-  // 非笔记 Tab 时必须让位：contentPanel 在 DOM 里排在日历/回顾/记忆面板之前，
+  // 非笔记 Tab 时必须让位：contentPanel 在 DOM 里排在提醒/日记/记忆面板之前，
   // 一旦被重新显示就会把当前 Tab 的内容顶走（底栏高亮还是原来那个 Tab）。
   if (!isNotesTabActive()) {
     return;
@@ -197,13 +199,19 @@ function showNoteDetailPanel() {
 function closeNoteDetail() {
   activeNote = null;
   const originTab = noteOriginTab;
+  const originCalendar = noteOriginCalendar;
   const scrollY = noteOriginScrollY;
   noteOriginTab = 'notes';
+  noteOriginCalendar = false;
   noteOriginScrollY = 0;
 
   if (originTab !== 'notes' && window.NoticeNoteTabs?.switchTab) {
     // switchTab 会重绘来源面板并把它显示出来，同时收起笔记列表与详情
     window.NoticeNoteTabs.switchTab(originTab);
+    // 是从提醒日历浮层点进来的话，把浮层按原样重新打开
+    if (originCalendar && typeof calOpen === 'function') {
+      calOpen();
+    }
     // 日历抽屉会在自己的 rAF 里滚到展开项；这里先还原，回顾页就能停在原处
     if (scrollY > 0) {
       window.scrollTo({ top: scrollY, behavior: 'auto' });
@@ -516,6 +524,7 @@ function applyNavigationState(state) {
       return;
     }
     noteOriginTab = 'notes';
+    noteOriginCalendar = false;
     noteOriginScrollY = 0;
     showContentPanel();
     currentFolderId = null;
@@ -543,12 +552,17 @@ function applyNavigationState(state) {
     return;
   }
 
-  // 从日历/回顾打开的笔记，历史回退也回到来源 Tab，而不是笔记列表
+  // 从提醒/日记打开的笔记，历史回退也回到来源 Tab，而不是笔记列表
   if (noteOriginTab !== 'notes') {
     const originTab = noteOriginTab;
+    const originCalendar = noteOriginCalendar;
     noteOriginTab = 'notes';
+    noteOriginCalendar = false;
     noteOriginScrollY = 0;
     window.NoticeNoteTabs?.switchTab?.(originTab);
+    if (originCalendar && typeof calOpen === 'function') {
+      calOpen();
+    }
     isApplyingNavigationState = false;
     return;
   }
@@ -847,7 +861,7 @@ function renderMarkdown(markdown) {
 function getFilteredNotes() {
   const keyword = searchInput.value.trim().toLocaleLowerCase('zh-CN');
   return (library.notes || []).filter((note) => {
-    // 复习文件归回顾/日历管，浏览与搜索都不展示（镜像 PC）。
+    // 日记文件归日记/提醒管，浏览与搜索都不展示（镜像 PC）。
     if (note.isReviewFile) {
       return false;
     }
@@ -883,8 +897,8 @@ function getFolderById(folderId) {
   return library.folders.find((folder) => folder.id === folderId) || null;
 }
 
-// 镜像 PC 侧边栏：回顾文件夹（.study_notice）及其子目录不在浏览树里出现，
-// 它们的内容只供回顾/日历使用。沿祖先链判断，子目录也一并隐藏。
+// 镜像 PC 侧边栏：日记文件夹（.study_notice）及其子目录不在浏览树里出现，
+// 它们的内容只供日记/提醒使用。沿祖先链判断，子目录也一并隐藏。
 function isReviewBrowseFolder(folderId) {
   let current = getFolderById(folderId);
   while (current) {
@@ -1024,11 +1038,6 @@ function renderNoteCard(note, compact = false) {
   const updatedMeta = document.createElement('span');
   updatedMeta.textContent = compact ? `修改 ${formatDateTime(note.updatedAt)}` : `更新 ${formatDateTime(note.updatedAt)}`;
   meta.append(folderMeta, updatedMeta);
-  if (note.isDailyReview) {
-    const dailyMeta = document.createElement('span');
-    dailyMeta.textContent = '今日复习';
-    meta.append(dailyMeta);
-  }
 
   const preview = document.createElement('p');
   preview.className = 'note-preview';
@@ -1128,8 +1137,9 @@ function renderOpenedNote(note, saved = false) {
 }
 
 async function openNote(noteId, options = {}) {
-  const { pushHistory = true, originTab = 'notes' } = options;
+  const { pushHistory = true, originTab = 'notes', originCalendar = false } = options;
   noteOriginTab = originTab;
+  noteOriginCalendar = originCalendar;
   // 只有用户从别的 Tab 主动点进来时才记滚动位置；历史回放不该覆盖它
   if (pushHistory) {
     noteOriginScrollY = originTab === 'notes' ? 0 : window.scrollY;

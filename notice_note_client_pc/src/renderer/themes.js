@@ -134,11 +134,25 @@ function updateThemeSummaryCard(themeId) {
   if (currentThemeName) currentThemeName.textContent = info.name;
   if (currentThemeDesc) currentThemeDesc.textContent = info.desc;
 }
+// 自绘标题栏右侧是系统画的窗口按钮，颜色只能通过 IPC 回写。
+// 取当前主题的 --theme-canvas / --theme-text，和 .app-titlebar 的背景保持一致，
+// 否则深色主题下按钮是近黑的、看不见。
+function syncTitleBarTheme() {
+  const api = window.noticeNote;
+  if (!api?.setTitleBarTheme) {
+    return;
+  }
+  const styles = getComputedStyle(document.body);
+  const color = styles.getPropertyValue("--theme-canvas").trim();
+  const symbolColor = styles.getPropertyValue("--theme-text").trim();
+  Promise.resolve(api.setTitleBarTheme({ color, symbolColor })).catch(() => {});
+}
 function applyInterfaceTheme(theme) {
   const nextTheme = INTERFACE_THEMES.has(theme) ? theme : "paper";
   document.body.dataset.theme = nextTheme;
   localStorage.setItem(INTERFACE_THEME_KEY, nextTheme);
   updateThemeSummaryCard(nextTheme);
+  syncTitleBarTheme();
 }
 function renderThemePickerGrid() {
   if (!themePickerGrid) return;

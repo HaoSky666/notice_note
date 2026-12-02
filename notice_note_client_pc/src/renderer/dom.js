@@ -11,7 +11,6 @@ const deleteNoteButton = document.querySelector("#deleteNoteButton");
 const appToastHost = document.querySelector("#appToastHost");
 const sidebar = document.querySelector("#sidebar");
 const toggleSidebarButton = document.querySelector("#toggleSidebarButton");
-const showSidebarButton = document.querySelector("#showSidebarButton");
 const sidebarResizer = document.querySelector("#sidebarResizer");
 const editorPanel = document.querySelector(".editor-panel");
 const editorTopbar = document.querySelector("#editorTopbar");
@@ -23,12 +22,6 @@ const settingsButton = document.querySelector("#settingsButton");
 const settingsDialog = document.querySelector("#settingsDialog");
 const closeSettingsDialogButton = document.querySelector(
   "#closeSettingsDialogButton",
-);
-const dailyReviewEnabledInput = document.querySelector(
-  "#dailyReviewEnabledInput",
-);
-const dailyReviewCurrentTitle = document.querySelector(
-  "#dailyReviewCurrentTitle",
 );
 const settingsMainView = document.querySelector("#settingsMainView");
 const settingsThemePickerView = document.querySelector(
@@ -76,9 +69,6 @@ const breadcrumb = document.querySelector("#breadcrumb");
 const noteListSearch = document.querySelector("#noteListSearch");
 const noteSearchInput = document.querySelector("#noteSearchInput");
 const showAllFilesButton = document.querySelector("#showAllFilesButton");
-const showReminderCalendarButton = document.querySelector(
-  "#showReminderCalendarButton",
-);
 const showDailyReviewButton = document.querySelector("#showDailyReviewButton");
 const pdfViewer = document.querySelector("#pdfViewer");
 const pdfTitle = document.querySelector("#pdfTitle");
@@ -144,14 +134,6 @@ const viewerSearchCount = document.querySelector("#viewerSearchCount");
 const viewerSearchPrevious = document.querySelector("#viewerSearchPrevious");
 const viewerSearchNext = document.querySelector("#viewerSearchNext");
 const viewerSearchClose = document.querySelector("#viewerSearchClose");
-const dailyReviewBar = document.querySelector("#dailyReviewBar");
-const dailyReviewLastTime = document.querySelector("#dailyReviewLastTime");
-const deferDailyReviewButton = document.querySelector(
-  "#deferDailyReviewButton",
-);
-const completeDailyReviewButton = document.querySelector(
-  "#completeDailyReviewButton",
-);
 const imageLightbox = document.querySelector("#imageLightbox");
 const imageLightboxStage = document.querySelector("#imageLightboxStage");
 const imageLightboxImage = document.querySelector("#imageLightboxImage");
@@ -193,6 +175,8 @@ const memoryAnswerSubmitButton = document.querySelector("#memoryAnswerSubmitButt
 const memoryJudgeResultBar = document.querySelector("#memoryJudgeResult");
 const memoryJudgeBadge = document.querySelector("#memoryJudgeBadge");
 const memoryJudgeReason = document.querySelector("#memoryJudgeReason");
+// 判定理由默认两行截断，长理由给个展开开关（见 styles.css 的 .memory-judge-reason）
+const memoryJudgeReasonToggle = document.querySelector("#memoryJudgeReasonToggle");
 const memoryJudgeOverrideButton = document.querySelector("#memoryJudgeOverrideButton");
 const memoryJudgeNextButton = document.querySelector("#memoryJudgeNextButton");
 // 背面审阅：模型认为卡片答案有误/不全时，给一版可替换的完整答案。
@@ -206,6 +190,18 @@ const memoryAnswerHistory = document.querySelector("#memoryAnswerHistory");
 const memoryAnswerHistoryToggle = document.querySelector("#memoryAnswerHistoryToggle");
 const memoryAnswerHistoryCount = document.querySelector("#memoryAnswerHistoryCount");
 const memoryAnswerHistoryList = document.querySelector("#memoryAnswerHistoryList");
+// 答案面对照：左标准答案、右我的作答，翻页切换历史里的某一次。
+const memoryCompareBar = document.querySelector("#memoryCompareBar");
+const memoryComparePrev = document.querySelector("#memoryComparePrev");
+const memoryCompareNext = document.querySelector("#memoryCompareNext");
+const memoryCompareIndex = document.querySelector("#memoryCompareIndex");
+const memoryCompareCount = document.querySelector("#memoryCompareCount");
+const memoryCompareAll = document.querySelector("#memoryCompareAll");
+const memoryCompare = document.querySelector("#memoryCompare");
+const memoryCompareMine = document.querySelector("#memoryCompareMine");
+const memoryCompareRating = document.querySelector("#memoryCompareRating");
+const memoryCompareText = document.querySelector("#memoryCompareText");
+const memoryCompareReason = document.querySelector("#memoryCompareReason");
 const memoryStudyHint = document.querySelector("#memoryStudyHint");
 const memoryEditorPanel = document.querySelector("#memoryEditorPanel");
 const memoryEditorTitle = document.querySelector("#memoryEditorTitle");

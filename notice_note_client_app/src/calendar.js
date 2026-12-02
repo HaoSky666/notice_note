@@ -1,13 +1,35 @@
-// 日历 Tab（经典脚本，全局函数以 cal 开头）。
-// 展示口径与 PC「提醒日历」完全一致：条目由 lib/shared/day-index.js 的 buildCalendarEntries
-// 生成（复习日 reminder / 已回顾 reviewed / 今日自动回顾 today），网格标记也只有 PC 有的三样：
-// 当天安排条数徽章、今日回顾圆点、已看过圆点。
-// 「有内容」这类内容天标记归回顾 Tab 管，不在这里重复——手机日历以前把 PC 两个日历揉成一个，
-// 2026-11-19 按反馈收敛成只看安排。
+// 提醒日历（经典脚本，全局函数以 cal 开头）。
+// 不再是独立 Tab：从「日记」页点「提醒日历」按钮弹出浮层。
+// 展示口径与 PC 的提醒日历弹窗一致：条目由 lib/shared/day-index.js 的 buildCalendarEntries
+// 生成，网格上只有「当天安排条数」一个徽章。
 let calMonth = null;
 let calSelectedKey = '';
 // 抽屉开关：`${date}|${kind}|${dayKey}`。切换日期/月份时清空，避免展开状态跟着漂。
 let calExpandedEntry = '';
+
+function calOpen() {
+  const sheet = document.querySelector('#calendarSheet');
+  if (!sheet) {
+    return;
+  }
+  const backdrop = sheet.querySelector('.calendar-sheet-backdrop');
+  if (backdrop) {
+    backdrop.onclick = calClose;
+  }
+  sheet.hidden = false;
+  calRender();
+}
+
+// keepEntry：从抽屉点进文章时用，返回重开浮层还能看到同一个展开项。
+function calClose(options = {}) {
+  const sheet = document.querySelector('#calendarSheet');
+  if (sheet) {
+    sheet.hidden = true;
+  }
+  if (!options.keepEntry) {
+    calExpandedEntry = '';
+  }
+}
 
 // 手机端字段名与 PC 不同（资源列表叫 resources），装配参数时映射一次。
 function calGetSource(library) {
@@ -15,8 +37,7 @@ function calGetSource(library) {
   return {
     notes: library.notes || [],
     resourceFiles: library.resources || [],
-    dayReminders: review.reminders || [],
-    dayReviewLog: review.log || []
+    dayReminders: review.reminders || []
   };
 }
 
@@ -43,36 +64,7 @@ function calFormatDayShort(dayKey) {
 }
 
 function calEntryMeta(entry) {
-  if (entry.kind === 'today') {
-    return '今日回顾';
-  }
-  if (entry.kind === 'reviewed') {
-    return `已回顾 · ${formatDateTime(entry.reviewedAt)}`;
-  }
   return entry.done ? '已提醒' : '待提醒';
-}
-
-// 图例小样用 CSS 画，不用 ◔ ▢ 这类符号——部分字体缺字会显示成方块，各端也不一致。
-function calCreateLegend() {
-  const legend = document.createElement('p');
-  legend.className = 'cal-legend';
-  const items = [
-    ['is-count', '安排条数'],
-    ['is-daily', '今日回顾'],
-    ['is-history', '已看过']
-  ];
-  for (const [kind, label] of items) {
-    const item = document.createElement('span');
-    item.className = 'cal-legend-item';
-    const swatch = document.createElement('i');
-    swatch.className = `cal-legend-swatch ${kind}`;
-    swatch.setAttribute('aria-hidden', 'true');
-    const text = document.createElement('span');
-    text.textContent = label;
-    item.append(swatch, text);
-    legend.append(item);
-  }
-  return legend;
 }
 
 function calRender() {
@@ -81,6 +73,21 @@ function calRender() {
     return;
   }
   panel.innerHTML = '';
+
+  const head = document.createElement('div');
+  head.className = 'calendar-sheet-head';
+  const heading = document.createElement('h2');
+  heading.textContent = '提醒日历';
+  const closeButton = document.createElement('button');
+  closeButton.type = 'button';
+  closeButton.className = 'calendar-sheet-close';
+  closeButton.textContent = '×';
+  closeButton.title = '关闭';
+  closeButton.setAttribute('aria-label', '关闭提醒日历');
+  closeButton.addEventListener('click', calClose);
+  head.append(heading, closeButton);
+  panel.append(head);
+
   const library = NoticeNoteStore.getLibrary();
   if (!library) {
     const empty = document.createElement('div');
@@ -102,15 +109,7 @@ function calRender() {
   // 内容天只用来在点开条目后展示那一套内容，不参与网格标记。
   const source = calGetSource(library);
   const dayMap = toReviewDayMap(buildDayIndex(source));
-  const entriesByDate = calGroupEntriesByDate(buildCalendarEntries(source, todayKey));
-
-  // 页面标题：和回顾页的「每日回顾」同级，否则月初那块直接贴顶、没有起点。
-  const heading = document.createElement('div');
-  heading.className = 'tab-heading';
-  const headingTitle = document.createElement('h2');
-  headingTitle.textContent = '提醒日历';
-  heading.append(headingTitle);
-  panel.append(heading);
+  const entriesByDate = calGroupEntriesByDate(buildCalendarEntries(source));
 
   // 头部：上一月 / 月份 / 下一月 / 回到今天
   const header = document.createElement('div');
@@ -172,14 +171,10 @@ function calRender() {
     const date = new Date(calMonth.getFullYear(), calMonth.getMonth(), day);
     const dayKey = NoticeNoteDateUtils.toLocalDateKey(date);
     const dayEntries = entriesByDate.get(dayKey) || [];
-    const hasDailyReview = dayEntries.some((entry) => entry.kind === 'today');
-    const hasReviewHistory = dayEntries.some((entry) => entry.kind === 'reviewed');
     const cell = document.createElement('button');
     cell.type = 'button';
     cell.className = 'cal-day';
     cell.dataset.dayKey = dayKey;
-    cell.classList.toggle('has-daily-review', hasDailyReview);
-    cell.classList.toggle('has-review-history', hasReviewHistory);
     if (dayKey === todayKey) {
       cell.classList.add('is-today');
     }
@@ -197,8 +192,6 @@ function calRender() {
       cell.append(badge);
     }
     const marks = [
-      hasReviewHistory ? '已看过' : '',
-      hasDailyReview ? '今日回顾' : '',
       dayEntries.length > 0 ? `${dayEntries.length} 项安排` : ''
     ].filter(Boolean);
     cell.setAttribute('aria-label', marks.length > 0 ? `${dayKey}，${marks.join('，')}` : dayKey);
@@ -210,8 +203,6 @@ function calRender() {
     grid.append(cell);
   }
   panel.append(grid);
-
-  panel.append(calCreateLegend());
 
   calRenderSelectedDay(panel, library, dayMap, entriesByDate);
   calRevealExpandedEntry(panel);
@@ -276,23 +267,23 @@ function calCreateEntry(entry) {
   const isOpen = calExpandedEntry === entryId;
   const item = document.createElement('button');
   item.type = 'button';
-  item.className = entry.kind === 'today' ? 'cal-entry is-daily-review' : 'cal-entry';
+  item.className = 'cal-entry';
   item.classList.toggle('is-open', isOpen);
   item.setAttribute('aria-expanded', String(isOpen));
 
   const head = document.createElement('div');
   head.className = 'cal-entry-head';
   const name = document.createElement('strong');
-  name.textContent = `${calFormatDayShort(entry.dayKey)} 那一套`;
+  name.textContent = `${calFormatDayShort(entry.dayKey)}的日记`;
   const chevron = document.createElement('i');
   chevron.className = 'cal-entry-chevron';
   chevron.setAttribute('aria-hidden', 'true');
   head.append(name, chevron);
 
   const sub = document.createElement('span');
-  sub.textContent = '回顾面板 · 一整天内容';
+  sub.textContent = '日记 · 一整天内容';
   const meta = document.createElement('span');
-  meta.className = 'cal-entry-meta';
+  meta.className = entry.done ? 'cal-entry-meta is-done' : 'cal-entry-meta';
   meta.textContent = calEntryMeta(entry);
   item.append(head, sub, meta);
   item.addEventListener('click', () => {
@@ -302,7 +293,7 @@ function calCreateEntry(entry) {
   return item;
 }
 
-// 抽屉内容 = 原来「跳过去那天」看到的东西：篇数、笔记/资料卡片、标记已看过。
+// 抽屉内容 = 这一天的篇数、笔记/资料卡片。
 function calRenderEntryDrawer(entry, library, dayMap) {
   const drawer = document.createElement('div');
   drawer.className = 'cal-entry-drawer';
@@ -313,7 +304,7 @@ function calRenderEntryDrawer(entry, library, dayMap) {
   if (notes.length === 0 && files.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'cal-entry-drawer-empty';
-    empty.textContent = '这一套的内容已经不在了。';
+    empty.textContent = '这一天的内容已经不在了。';
     drawer.append(empty);
     return drawer;
   }
@@ -334,34 +325,19 @@ function calRenderEntryDrawer(entry, library, dayMap) {
   list.addEventListener('click', (event) => {
     const resourceCard = event.target.closest('.resource-card');
     if (resourceCard) {
+      // 打开具体内容就收掉浮层，否则它会盖在灯箱/详情页上
+      calClose({ keepEntry: true });
       openResourceCard(resourceCard);
       return;
     }
     const noteCard = event.target.closest('.note-card');
     if (noteCard) {
-      NoticeNoteTabs.openNoteFromTab(noteCard.dataset.noteId);
+      calClose({ keepEntry: true });
+      // 返回时把浮层重新打开（否则从日历点进去再返回，就掉回日记列表了）
+      NoticeNoteTabs.openNoteFromTab(noteCard.dataset.noteId, { fromCalendar: true });
     }
   });
   drawer.append(list);
-
-  const actions = document.createElement('div');
-  actions.className = 'cal-day-actions';
-  const markButton = document.createElement('button');
-  markButton.type = 'button';
-  markButton.className = 'primary-action';
-  const history = (library.review || {}).history || {};
-  const viewedAt = history[`day:${entry.dayKey}`];
-  markButton.textContent = viewedAt ? '再次标记已看过' : '标记这一天已看过';
-  markButton.addEventListener('click', () => {
-    rvCompleteDay(entry.dayKey);
-    calRender();
-  });
-  actions.append(markButton);
-  const hint = document.createElement('span');
-  hint.className = 'cal-day-hint';
-  hint.textContent = '标记后下次同步回传电脑';
-  actions.append(hint);
-  drawer.append(actions);
 
   return drawer;
 }

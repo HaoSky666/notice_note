@@ -131,22 +131,12 @@ function syncBuildMergePayload() {
   }
   const cardIdSet = new Set(dirty.cardIds);
   const answerIdSet = new Set(dirty.answerIds);
-  const reviewDaySet = new Set(dirty.reviewDays);
-  const reviewLogIdSet = new Set(dirty.reviewLogIds);
   const cards = (library.memory?.cards || []).filter((card) => cardIdSet.has(card.id));
   const answers = (library.memory?.answers || []).filter((entry) => answerIdSet.has(entry.id));
-  const history = {};
-  for (const dayKey of reviewDaySet) {
-    const value = library.review?.history?.[`day:${dayKey}`];
-    if (value) {
-      history[`day:${dayKey}`] = value;
-    }
-  }
-  const log = (library.review?.log || []).filter((entry) => reviewLogIdSet.has(entry.id));
-  if (cards.length === 0 && answers.length === 0 && log.length === 0 && Object.keys(history).length === 0) {
+  if (cards.length === 0 && answers.length === 0) {
     return null;
   }
-  return { cards, answers, review: { history, log } };
+  return { cards, answers };
 }
 
 // 一次完整同步。onProgress(stage, detail) 用于界面进度条。
@@ -224,7 +214,7 @@ async function syncNow(onProgress) {
     notes: plan.assembleNotes(manifest.notes, fetchedContents, previous?.notes || []),
     resources: manifest.resources || [],
     assets: manifest.assets || [],
-    review: manifest.review || { enabled: true, reminders: [], history: {}, log: [], order: [] },
+    review: manifest.review || { reminders: [] },
     memory: {
       cards: manifest.memory?.cards || [],
       settings: manifest.memory?.settings || {},

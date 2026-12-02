@@ -12,10 +12,6 @@
 
   const DAILY_REMINDER_TIMES = ['09:30', '15:00'];
 
-  // 自动排期的节奏：把点「自动排期」的那天算第 1 天，之后在第 2/3/7/15/30 天各排一次。
-  // 这里存的是「距基点天数」，所以 1 = 第二天（明天）、29 = 第三十天。
-  const AUTO_REMINDER_DAY_OFFSETS = [1, 2, 6, 14, 29];
-
   function isValidDateTime(value) {
     return typeof value === 'string' && Number.isFinite(Date.parse(value));
   }
@@ -63,13 +59,13 @@
     return reminder.done ? [...DAILY_REMINDER_TIMES] : [];
   }
 
-  // 回顾日期只接受本地日历日 YYYY-MM-DD；不校验真实存在性，避免跨时区/历史日期被误杀。
+  // 日记日期只接受本地日历日 YYYY-MM-DD；不校验真实存在性，避免跨时区/历史日期被误杀。
   function isValidReviewDate(value) {
     return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
   }
 
   // 按月加减并把日期 clamp 到目标月的最后一天。
-  // new Date(y, m + 1, d) 在 1/31 会溢出成 3/3，复习日必须用这个版本。
+  // new Date(y, m + 1, d) 在 1/31 会溢出成 3/3，提醒日必须用这个版本。
   function addMonthsClamped(date, months) {
     const source = date instanceof Date ? new Date(date.getTime()) : new Date(date);
     if (Number.isNaN(source.getTime()) || !Number.isInteger(months)) {
@@ -100,7 +96,6 @@
 
   return {
     DAILY_REMINDER_TIMES,
-    AUTO_REMINDER_DAY_OFFSETS,
     isValidDateTime,
     getLatestDateTime,
     padDatePart,

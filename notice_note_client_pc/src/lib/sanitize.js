@@ -10,7 +10,7 @@ const WINDOWS_RESERVED_NAMES = new Set([
 ]);
 // 单段名称留到 180 字符：给扩展名、去重后缀和上层目录路径留余量。
 const MAX_NAME_LENGTH = 180;
-// 应用内部目录名，用户不得手工创建（会与元数据目录/回顾目录冲突）。
+// 应用内部目录名，用户不得手工创建（会与元数据目录/日记目录冲突）。
 const INTERNAL_FOLDER_NAMES = new Set(['.notice-note', '.study_notice']);
 
 function shortHash(value) {
@@ -68,7 +68,7 @@ function isInternalFolderName(name) {
   return INTERNAL_FOLDER_NAMES.has(String(name || '').trim());
 }
 
-// 扫描阶段跳过点文件/点目录；回顾目录是唯一放行的隐藏目录。
+// 扫描阶段跳过点文件/点目录；日记目录是唯一放行的隐藏目录。
 function shouldSkipScanEntry(name, isDirectory, reviewFolderName = '.study_notice') {
   if (!String(name || '').startsWith('.')) {
     return false;

@@ -1,25 +1,22 @@
 // 底部 Tab 导航与启动 wiring（经典脚本，最后加载）。
-// 笔记 Tab 沿用 app.js 的列表/详情；日历/回顾/记忆各自一个面板。
-// 返回键优先消费：关设置面板 → 非笔记 Tab 回笔记 → 交给 app.js 的导航逻辑。
+// 笔记 Tab 沿用 app.js 的列表/详情；日记/记忆各一个面板，提醒日历是日记页里弹出的浮层。
+// 返回键优先消费：日历浮层 → 关设置面板 → 非笔记 Tab 回笔记 → 交给 app.js 的导航逻辑。
 const NoticeNoteTabs = (() => {
   'use strict';
 
-  const TAB_NAMES = ['notes', 'calendar', 'review', 'memory'];
+  const TAB_NAMES = ['notes', 'review', 'memory'];
   let activeTab = 'notes';
 
   function getPanels() {
     return {
       notes: document.querySelector('#contentPanel'),
-      calendar: document.querySelector('#calendarPanel'),
       review: document.querySelector('#reviewPanel'),
       memory: document.querySelector('#memoryPanel')
     };
   }
 
   function renderActive() {
-    if (activeTab === 'calendar') {
-      calRender();
-    } else if (activeTab === 'review') {
+    if (activeTab === 'review') {
       rvRender();
     } else if (activeTab === 'memory') {
       memRender();
@@ -72,6 +69,11 @@ const NoticeNoteTabs = (() => {
 
   // 返回 true 表示本次返回键已被消费
   function handleBack() {
+    const calendarSheet = document.querySelector('#calendarSheet');
+    if (calendarSheet && !calendarSheet.hidden) {
+      calClose();
+      return true;
+    }
     const dialog = document.querySelector('#msettingsDialog');
     if (dialog?.open) {
       dialog.close();
@@ -91,10 +93,12 @@ const NoticeNoteTabs = (() => {
 
   // 从日历/回顾打开笔记：切回笔记 Tab 再进详情，并记住来源 Tab。
   // 详情页的「返回」与系统返回键据此回到原 Tab，而不是一律落回笔记列表。
-  function openNoteFromTab(noteId) {
+  // fromCalendar = 从提醒日历浮层点进来的，返回时要把浮层重新打开。
+  function openNoteFromTab(noteId, options = {}) {
     const originTab = activeTab;
+    const fromCalendar = Boolean(options.fromCalendar);
     switchTab('notes');
-    openNote(noteId, { originTab }).catch((error) => {
+    openNote(noteId, { originTab, originCalendar: fromCalendar }).catch((error) => {
       const statusText = document.querySelector('#statusText');
       if (statusText) {
         statusText.textContent = error.message || '读取本地文件失败';

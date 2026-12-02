@@ -140,6 +140,7 @@
 
 body {
   display: flex;
+  flex-direction: column;
   min-width: 900px;
   height: 100vh;
   margin: 0;
@@ -156,9 +157,91 @@ button {
   cursor: pointer;
 }
 
+/* ---------- 自绘标题栏（窗口 titleBarStyle: 'hidden'） ----------
+   高度必须和 main.js 的 TITLEBAR_HEIGHT 一致：右侧最小化/最大化/关闭是系统覆盖层，
+   页面要按 env(titlebar-area-*) 让位，颜色由 window:titlebar-theme 跟着主题回写。 */
+.app-titlebar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  padding-right: calc(100vw - env(titlebar-area-width, 100vw) + 8px);
+  border-bottom: 1px solid var(--theme-border, var(--nn-line-300));
+  background: var(--theme-canvas, var(--nn-canvas));
+  color: var(--theme-text, var(--nn-ink-800));
+  -webkit-app-region: drag;
+  user-select: none;
+  z-index: 60;
+}
+
+/* 拖动区里放按钮必须显式排除，否则点不动 */
+.app-titlebar button {
+  -webkit-app-region: no-drag;
+}
+
+.app-titlebar-toggle {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.78;
+}
+
+.app-titlebar-toggle:hover {
+  opacity: 1;
+  border-color: var(--theme-border, var(--nn-line-300));
+  background: var(--theme-surface-soft, var(--nn-canvas-soft));
+}
+
+.app-titlebar-toggle:focus-visible {
+  outline: 2px solid var(--theme-accent, var(--nn-accent));
+  outline-offset: 1px;
+}
+
+.app-titlebar-toggle.is-collapsed svg {
+  transform: scaleX(-1);
+}
+
+.app-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.app-titlebar-icon {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  display: block;
+}
+
+.app-titlebar-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+/* 标题栏下面才是原来的「侧栏 + 工作区」两栏 */
+.app-shell {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
 .sidebar {
   width: 320px;
-  height: 100vh;
+  height: 100%;
   border-right: 1px solid var(--nn-line-300);
   background: #ece6da;
   display: flex;
@@ -168,32 +251,24 @@ button {
   overflow: hidden;
 }
 
-.brand {
+/* 列表区顶部工具条：刷新 / 定位 / 新建草稿 / 新建。
+   挂在 Tab 竖排右侧、面包屑上方，不再占侧栏最顶上那一条横带——
+   切到日记 / 记忆时整条收起，左侧 Tab 也就不会跟着上下跳。 */
+.sidebar-tools {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 10px 12px 0;
   position: relative;
-  min-height: 52px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--nn-line-300);
-  background: linear-gradient(180deg, var(--nn-veil-paper), var(--nn-veil-linen));
   z-index: 100;
 }
 
-/* 工具组待在顶栏右侧，面包屑单独占下面一整行：路径再深也不会被按钮挤成省略号。 */
-.brand-actions {
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 4px;
-  margin-left: auto;
-}
-
-/* 日历 / 回顾 / 记忆没有「当前文件夹」这个落点：刷新、定位、新建草稿、新建都无处可去，
-   各自的入口（新建到当天、自动排期、新建卡片）在面板里，整组收起。 */
-.sidebar[data-view-mode="calendar"] .brand-actions,
-.sidebar[data-view-mode="reminder"] .brand-actions,
-.sidebar[data-view-mode="memory"] .brand-actions {
+/* 日记 / 记忆没有「当前文件夹」这个落点：刷新、定位、新建草稿、新建都无处可去，
+   各自的入口（提醒、新建卡片）在面板里，整组收起。 */
+.sidebar[data-view-mode="reminder"] .sidebar-tools,
+.sidebar[data-view-mode="memory"] .sidebar-tools {
   display: none;
 }
 
@@ -274,50 +349,15 @@ button {
   background: var(--nn-canvas-warm);
 }
 
-.sidebar-open-button {
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--nn-line-475);
-  border-radius: 10px;
-  padding: 0;
-  place-items: center;
-  background: #faf5eb;
-  color: var(--nn-ink-350);
-  box-shadow: 0 3px 10px var(--nn-veil-slate);
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
-}
-
-.sidebar-open-button:hover {
-  border-color: var(--nn-line-650);
-  background: var(--nn-surface-warm);
-  color: var(--nn-warn-brown);
-  transform: none;
-}
-
-.sidebar-open-button:focus-visible {
-  outline: 2px solid var(--nn-veil-amber);
-  outline-offset: 2px;
-}
-
-.collapsed-sidebar-button {
-  display: none;
-}
-
+/* 收起 = 整条侧栏让位给工作区：收缩按钮在标题栏里常驻，不需要留一条窄轨。 */
 .sidebar.is-collapsed {
-  width: 46px !important;
-  min-width: 46px;
+  width: 0 !important;
+  min-width: 0;
+  border-right: 0;
 }
 
-.sidebar.is-collapsed .brand,
 .sidebar.is-collapsed .sidebar-body {
   display: none;
-}
-
-.sidebar.is-collapsed .collapsed-sidebar-button {
-  display: inline-grid;
-  position: absolute;
-  top: 10px;
-  left: 7px;
 }
 
 .sidebar-resizer {
@@ -402,7 +442,7 @@ display: none;
   padding: 12px;
 }
 
-/* ---------- 侧边栏月历（回顾模式导航） ---------- */
+/* ---------- 侧边栏月历（日记/提醒导航） ---------- */
 .review-side-calendar {
   border: 1px solid var(--theme-border, var(--nn-line-200));
   border-radius: 12px;
@@ -493,7 +533,7 @@ display: none;
   background: var(--nn-accent-soft);
 }
 
-/* 空白日（当天没有回顾文件）：可点击新建，视觉上更淡 */
+/* 空白日（当天没有日记文件）：可点击新建，视觉上更淡 */
 .review-side-calendar-day.is-blank {
   color: var(--nn-ink-250);
   font-weight: 400;
@@ -522,7 +562,7 @@ display: none;
   transform: translateX(-50%);
 }
 
-/* ---------- 侧边栏回顾面板（月历 + 当天文件 + 当天操作） ---------- */
+/* ---------- 侧边栏日记面板（月历 + 当天文件 + 当天操作） ---------- */
 .review-panel {
   display: flex;
   flex-direction: column;
@@ -676,28 +716,8 @@ display: none;
 }
 
 /* 次级动作：轻描边小胶囊，比「+ 提醒」弱一档但仍看得出可点 */
-.review-reminder-auto {
-  flex: 0 0 auto;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid var(--theme-border, var(--nn-line-200));
-  border-radius: 6px;
-  background: transparent;
-  color: var(--theme-muted, var(--nn-ink-400));
-  font-size: 10.5px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
-}
 
-.review-reminder-auto:hover:not(:disabled) {
-  border-color: var(--theme-accent, var(--nn-accent));
-  background: var(--theme-accent-soft, var(--nn-accent-soft));
-  color: var(--theme-accent, var(--nn-accent));
-}
-
-.review-reminder-add:disabled,
-.review-reminder-auto:disabled {
+.review-reminder-add:disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -722,6 +742,26 @@ display: none;
   content: "·";
   margin: 0 5px;
   opacity: 0.6;
+}
+
+/* 提醒日历入口：提醒区标题行右侧的小按钮，点开月历弹窗 */
+.review-reminder-calendar-button {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid var(--theme-border, var(--nn-line-300));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-muted, var(--nn-ink-400));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.review-reminder-calendar-button:hover {
+  border-color: var(--theme-accent, var(--nn-accent));
+  color: var(--theme-accent, var(--nn-accent));
 }
 
 .review-reminder-chip {
@@ -831,7 +871,7 @@ display: none;
   line-height: 1.3;
 }
 
-/* ---------- 侧边栏回顾模式（月历导航 + 搜索结果列表） ---------- */
+/* ---------- 侧边栏日记模式（月历导航 + 搜索结果列表） ---------- */
 .review-side-item {
   cursor: pointer;
 }
@@ -973,30 +1013,6 @@ display: none;
   line-height: 1.2;
 }
 
-.reminder-calendar-day.has-daily-review::after {
-  content: '';
-  position: absolute;
-  bottom: 2px;
-  left: 50%;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #2f7a5c;
-  transform: translateX(-50%);
-}
-
-.reminder-calendar-day.has-review-history::before {
-  content: '';
-  position: absolute;
-  bottom: 2px;
-  left: 34%;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--nn-accent, #7f9fc4);
-  transform: translateX(-50%);
-}
-
 .reminder-calendar-today {
   display: block;
   margin: 9px auto 0;
@@ -1041,16 +1057,6 @@ display: none;
   background: #fff6e5;
 }
 
-.reminder-calendar-entry.is-daily-review {
-  border-color: #b8d0c4;
-  background: #f0f7f3;
-}
-
-.reminder-calendar-entry.is-daily-review:hover {
-  border-color: #84aa98;
-  background: #e8f3ed;
-}
-
 .reminder-calendar-entry strong {
   overflow: hidden;
   color: var(--nn-ink-900);
@@ -1066,19 +1072,16 @@ display: none;
   white-space: nowrap;
 }
 
-.reminder-calendar-entry span:last-child {
-  color: #a45a42;
+/* 提醒状态：待提醒用主题强调色，已提醒退成弱文本（两套主题都读得清） */
+.reminder-calendar-entry-status {
+  font-weight: 600;
+  color: var(--theme-accent, var(--nn-accent));
 }
 
-.reminder-calendar-entry span.is-done {
-  color: var(--nn-ink-400);
+.reminder-calendar-entry-status.is-done {
+  font-weight: 500;
+  color: var(--theme-muted, var(--nn-ink-400));
 }
-
-.reminder-calendar-entry span.daily-review-calendar-meta {
-  color: var(--nn-accent);
-  font-weight: 700;
-}
-
 /* ---- 提醒日历条目：原地展开抽屉（与手机端同一套交互） ---- */
 .reminder-calendar-entries {
   display: grid;
@@ -1119,12 +1122,6 @@ display: none;
   box-shadow: inset 3px 0 0 rgba(185, 139, 67, 0.45);
 }
 
-.reminder-calendar-entry.is-daily-review.is-open {
-  border-bottom-color: transparent;
-  background: #e8f3ed;
-  box-shadow: inset 3px 0 0 rgba(132, 170, 152, 0.55);
-}
-
 .reminder-calendar-entry-drawer {
   display: grid;
   gap: 7px;
@@ -1137,12 +1134,6 @@ display: none;
   background: #fff6e5;
   box-shadow: inset 3px 0 0 rgba(185, 139, 67, 0.45);
   animation: reminder-drawer-in 0.18s ease;
-}
-
-.reminder-calendar-entry.is-daily-review + .reminder-calendar-entry-drawer {
-  border-color: #b8d0c4;
-  background: #e8f3ed;
-  box-shadow: inset 3px 0 0 rgba(132, 170, 152, 0.55);
 }
 
 @keyframes reminder-drawer-in {
@@ -1174,14 +1165,6 @@ display: none;
   margin-bottom: 0;
   border-radius: 8px;
   padding: 8px 9px;
-}
-
-.reminder-calendar-entry-actions {
-  display: flex;
-}
-
-.reminder-calendar-entry-actions .review-panel-complete-button {
-  width: 100%;
 }
 
 .reminder-calendar-empty {
@@ -1967,15 +1950,6 @@ display: none;
   color: var(--nn-danger) !important;
 }
 
-.daily-review-last-time {
-  overflow: hidden;
-  color: var(--nn-ink-300) !important;
-  font-size: 10px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .today-reminder-badge {
   flex: 0 0 auto;
   border: 1px solid var(--nn-danger-soft);
@@ -1986,19 +1960,6 @@ display: none;
   font-size: 11px;
   font-weight: 700;
   line-height: 1.45;
-}
-
-.daily-review-badge {
-  flex: 0 0 auto;
-  border: 1px solid #8eb3a3;
-  border-radius: 999px;
-  padding: 1px 6px;
-  background: #eaf4ef;
-  color: var(--nn-accent) !important;
-  font-size: 10px !important;
-  font-weight: 700;
-  line-height: 1.45 !important;
-  white-space: nowrap;
 }
 
 .file-type-badge {
@@ -2059,7 +2020,7 @@ display: none;
   position: relative;
   flex: 1;
   min-width: 0;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2161,52 +2122,6 @@ display: none;
 
 .workspace-tabs::-webkit-scrollbar {
   display: none;
-}
-
-.daily-review-bar {
-  flex: 0 0 auto;
-  min-width: 0;
-  border-bottom: 1px solid #c9dbd1;
-  padding: 9px 18px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  background: var(--nn-accent-soft);
-}
-
-.daily-review-bar[hidden] {
-  display: none;
-}
-
-.daily-review-bar-copy {
-  min-width: 0;
-  flex: 1;
-  display: grid;
-  gap: 2px;
-}
-
-.daily-review-bar-copy strong {
-  color: var(--nn-accent);
-  font-size: 13px;
-}
-
-.daily-review-bar-copy span {
-  overflow: hidden;
-  color: var(--nn-sage);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.daily-review-bar-actions {
-  flex: 0 0 auto;
-  display: flex;
-  gap: 8px;
-}
-
-.daily-review-bar-actions button {
-  padding: 5px 11px;
-  font-size: 11px;
 }
 
 .workspace-tab {
@@ -4756,28 +4671,6 @@ body[data-theme] .cm-blur-reveal:hover {
   opacity: 0.55;
 }
 
-.daily-review-current {
-  border-radius: 11px;
-  padding: 12px 14px;
-  display: grid;
-  gap: 4px;
-  background: #edf4f0;
-}
-
-.daily-review-current span {
-  color: var(--nn-sage);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.daily-review-current strong {
-  overflow: hidden;
-  color: #315d4b;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .settings-storage-card {
   border: 1px solid var(--nn-line-100);
   border-radius: 13px;
@@ -4891,7 +4784,7 @@ body[data-theme] .cm-blur-reveal:hover {
   }
 
   .sidebar.is-collapsed {
-    width: 46px;
+    width: 0;
   }
 
   .workspace {
@@ -5578,23 +5471,6 @@ body[data-theme="deepseek_dark"] .editor-empty-state::after {
   opacity: 0.6;
 }
 
-body[data-theme] .brand {
-  border-color: var(--theme-border);
-  background: linear-gradient(180deg, var(--theme-surface-soft), var(--theme-sidebar));
-}
-
-body[data-theme] .sidebar-open-button {
-  border-color: var(--theme-border);
-  background: var(--theme-surface);
-  color: var(--theme-accent);
-}
-
-body[data-theme] .sidebar-open-button:hover {
-  border-color: var(--theme-accent);
-  background: var(--theme-accent-soft);
-  color: var(--theme-accent-hover);
-}
-
 body[data-theme] .library-view-switcher {
   border-color: var(--theme-border);
   background: var(--theme-sidebar-rail);
@@ -5607,10 +5483,6 @@ body[data-theme] .editor-empty-state,
 body[data-theme] .pdf-heading-copy p,
 body[data-theme] .file-viewer-heading p {
   color: var(--theme-muted);
-}
-
-body[data-theme] .daily-review-last-time {
-  color: var(--theme-muted) !important;
 }
 
 body[data-theme] .library-view-button.is-active {
@@ -5729,28 +5601,16 @@ body[data-theme] .reminder-calendar-day.is-selected {
   color: var(--theme-accent);
 }
 
-body[data-theme] .reminder-calendar-day.is-selected,
-body[data-theme] .reminder-calendar-entry.is-daily-review,
-body[data-theme] .reminder-calendar-entry.is-daily-review:hover {
+body[data-theme] .reminder-calendar-day.is-selected {
   background: var(--theme-accent-soft);
 }
 
-body[data-theme] .reminder-calendar-day.has-daily-review::after {
-  background: var(--theme-accent);
-}
-
-body[data-theme] .reminder-calendar-today,
-body[data-theme] .reminder-calendar-entry span.daily-review-calendar-meta {
+body[data-theme] .reminder-calendar-today {
   color: var(--theme-accent);
 }
 
 body[data-theme] .reminder-calendar-today:hover {
   color: var(--theme-accent-hover);
-}
-
-body[data-theme] .reminder-calendar-entry.is-daily-review,
-body[data-theme] .reminder-calendar-entry.is-daily-review:hover {
-  border-color: var(--theme-accent);
 }
 
 /* 展开态与抽屉：跟着主题走，别用暖米色常量（深色主题下会瞎眼） */
@@ -5761,23 +5621,11 @@ body[data-theme] .reminder-calendar-entry.is-open:hover {
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--theme-accent) 40%, transparent);
 }
 
-body[data-theme] .reminder-calendar-entry.is-daily-review.is-open,
-body[data-theme] .reminder-calendar-entry.is-daily-review.is-open:hover {
-  border-bottom-color: transparent;
-  background: var(--theme-accent-soft);
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--theme-accent) 40%, transparent);
-}
-
-body[data-theme] .reminder-calendar-entry-drawer,
-body[data-theme] .reminder-calendar-entry.is-daily-review + .reminder-calendar-entry-drawer {
+body[data-theme] .reminder-calendar-entry-drawer {
   border-color: var(--theme-border);
   border-top: none;
   background: var(--theme-surface-soft);
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--theme-accent) 40%, transparent);
-}
-
-body[data-theme] .reminder-calendar-entry.is-daily-review + .reminder-calendar-entry-drawer {
-  background: var(--theme-accent-soft);
 }
 
 body[data-theme] .reminder-calendar-entry-chevron {
@@ -5882,28 +5730,6 @@ body[data-theme] .pdf-outline-list button.is-current {
   box-shadow: inset 3px 0 var(--theme-accent);
 }
 
-body[data-theme] .daily-review-badge,
-body[data-theme] .daily-review-current {
-  border-color: var(--theme-accent);
-  background: var(--theme-accent-soft);
-}
-
-body[data-theme] .daily-review-bar {
-  border-color: var(--theme-border);
-  background: var(--theme-accent-soft);
-}
-
-body[data-theme] .daily-review-bar-copy strong {
-  color: var(--theme-accent);
-}
-
-body[data-theme] .daily-review-bar-copy span {
-  color: var(--theme-muted);
-}
-
-body[data-theme] .daily-review-badge,
-body[data-theme] .daily-review-current span,
-body[data-theme] .daily-review-current strong,
 body[data-theme] .word-preview a,
 body[data-theme] .spreadsheet-sheet-tabs button.is-active,
 body[data-theme] .spreadsheet-preview-sheet h2 {
@@ -5980,10 +5806,6 @@ body[data-theme="nte_eloi"] .sidebar {
 body[data-theme="nte_eloi"] .sidebar-body {
   position: relative;
   z-index: 1;
-}
-
-body[data-theme="nte_eloi"] .brand {
-  background: linear-gradient(180deg, rgba(248, 251, 249, 0.98), rgba(231, 240, 235, 0.92));
 }
 
 body[data-theme="nte_eloi"] .library-view-switcher {
@@ -6524,41 +6346,7 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   opacity: 1;
 }
 
-/* 回顾面板「完成回顾」入口 */
-.review-panel-complete-bar {
-  padding-top: 0;
-}
-.review-panel-complete-button {
-  width: 100%;
-  padding: 7px 10px;
-  border: 1px solid currentColor;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  opacity: 0.85;
-}
-.review-panel-complete-button:hover:not(:disabled) {
-  opacity: 1;
-}
-.review-panel-complete-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-/* 非今日回顾日：「标记这一天已看过」弱化成次要入口，不跟主按钮抢注意力 */
-.review-panel-complete-button.is-secondary {
-  padding: 5px 10px;
-  border-style: dashed;
-  font-size: 11px;
-  opacity: 0.6;
-}
-.review-panel-complete-button.is-secondary:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-/* 标题栏小按钮：打开回顾顺序 / 提醒排期弹窗 */
+/* 标题栏小按钮：打开提醒排期弹窗 */
 .review-overview-trigger {
   display: inline-flex;
   align-items: center;
@@ -6592,7 +6380,7 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   text-align: center;
 }
 
-/* 回顾顺序 / 提醒排期弹窗 */
+/* 提醒排期弹窗 */
 .review-overview-dialog {
   position: fixed;
   top: 0;
@@ -6604,7 +6392,7 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(37, 35, 31, 0.28);
+  background: rgba(20, 18, 16, 0.46);
 }
 
 .review-overview-dialog-content {
@@ -6616,6 +6404,10 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   border-radius: 12px;
   background: var(--theme-surface, var(--nn-surface-100));
   box-shadow: 0 18px 48px rgba(37, 35, 31, 0.22);
+}
+
+.review-overview-dialog-content.is-calendar {
+  width: min(520px, 100%);
 }
 
 .review-overview-dialog-head {
@@ -6667,83 +6459,10 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   opacity: 0.8;
 }
 
-.review-queue-list,
 .review-schedule-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.review-queue-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border: 1px solid var(--theme-border, var(--nn-line-200));
-  border-radius: 8px;
-}
-
-.review-queue-item.is-today {
-  border-color: var(--theme-accent, var(--nn-accent));
-}
-
-.review-queue-index {
-  flex: none;
-  width: 14px;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.55;
-  text-align: center;
-}
-
-.review-queue-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.review-queue-copy strong {
-  font-size: 12px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.review-queue-copy small {
-  font-size: 10px;
-  opacity: 0.6;
-}
-
-.review-queue-actions {
-  flex: none;
-  display: flex;
-  gap: 2px;
-}
-
-.review-queue-action {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid var(--theme-border, var(--nn-line-200));
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.review-queue-action:hover:not(:disabled) {
-  border-color: var(--theme-accent, var(--nn-accent));
-  color: var(--theme-accent, var(--nn-accent));
-}
-
-.review-queue-action:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
 }
 
 .review-schedule-item {
@@ -6877,6 +6596,44 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   width: 100%;
   max-width: 820px;
   margin-inline: auto;
+}
+
+/* 对照模式放宽：两栏各 ~450px 才读得动。单栏时收回到 820，行长不至于太长 */
+.memory-view > .memory-study-panel {
+  transition: max-width 0.18s ease;
+}
+
+.memory-view > .memory-study-panel.is-compare {
+  max-width: 1040px;
+}
+
+/* 记忆视图里所有滚动区统一成细线：去掉系统滚动条的箭头和灰槽。
+   scrollbar-gutter: stable 留的那条常驻空槽也一并去掉了。 */
+.memory-view::-webkit-scrollbar,
+.memory-view ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.memory-view::-webkit-scrollbar-track,
+.memory-view ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.memory-view::-webkit-scrollbar-button,
+.memory-view ::-webkit-scrollbar-button {
+  display: none;
+}
+
+.memory-view::-webkit-scrollbar-thumb,
+.memory-view ::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--mv-border);
+}
+
+.memory-view::-webkit-scrollbar-thumb:hover,
+.memory-view ::-webkit-scrollbar-thumb:hover {
+  background: var(--mv-muted);
 }
 
 /* ---------- 顶部标题 ---------- */
@@ -7110,7 +6867,6 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   justify-content: safe center;
   gap: 10px;
   overflow: auto;
-  scrollbar-gutter: stable;
 }
 
 /* 高度随内容：只有一行问题时卡片就矮，不撑成一个装不满的大白框。
@@ -7123,6 +6879,18 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   border: 1px solid var(--mv-border);
   border-radius: 14px;
   background: var(--mv-surface);
+}
+
+/* 对照模式两栏本来就比单栏占地方，62vh 会把答案底部和助记切成半截 */
+.memory-study-panel.is-compare .memory-card-stage {
+  max-height: min(74vh, 720px);
+}
+
+/* 作答时卡片要比 62vh 更能长：作答框跟着内容撑高，卡片不跟着长的话
+   多出来的高度只能从题干身上抢，题面会被压成一条缝。
+   比 is-compare 再宽一点——作答时右栏是空的，没有两栏挤着。 */
+.memory-study-panel.is-answering .memory-card-stage {
+  max-height: min(80vh, 760px);
 }
 
 .memory-stage-head {
@@ -7140,6 +6908,91 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   flex: 0 0 auto;
   align-items: center;
   gap: 10px;
+}
+
+/* 对照条：只换右栏，不换左栏。做得够轻，别跟卡面抢注意力 */
+.memory-compare-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--mv-soft);
+  font-size: 11.5px;
+  color: var(--mv-muted);
+}
+
+.memory-compare-bar[hidden] {
+  display: none;
+}
+
+.memory-compare-bar-label {
+  color: var(--mv-text);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.memory-compare-step {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--mv-border);
+  border-radius: 5px;
+  background: var(--mv-surface);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--mv-text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.memory-compare-step:hover:not(:disabled) {
+  border-color: var(--mv-muted);
+}
+
+.memory-compare-step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.memory-compare-step:focus-visible {
+  outline: 2px solid var(--mv-accent);
+  outline-offset: 1px;
+}
+
+.memory-compare-index {
+  color: var(--mv-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-compare-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-compare-all {
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--mv-border);
+  border-radius: 5px;
+  background: var(--mv-surface);
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--mv-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.memory-compare-all:hover {
+  border-color: var(--mv-muted);
+  color: var(--mv-text);
+}
+
+.memory-compare-all:focus-visible {
+  outline: 2px solid var(--mv-accent);
+  outline-offset: 1px;
 }
 
 /* 卡片带了类型后信息行会变长，超长用省略号，别把「编辑」挤出卡片 */
@@ -7186,7 +7039,9 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   flex-direction: column;
   padding: 24px 2px;
   overflow: auto;
-  scrollbar-gutter: stable;
+  /* 对照要按卡片自身宽度决定并排还是上下排：侧栏拖宽拖窄时视口宽度不变 */
+  container-type: inline-size;
+  container-name: memory-card;
 }
 
 /* 居中用 margin:auto，不用 justify-content:center。
@@ -7263,6 +7118,119 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   font-size: 14px;
   line-height: 1.72;
   color: var(--mv-text);
+}
+
+/* ---------- 答案面对照：左标准答案 / 右我的作答 ---------- */
+.memory-compare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.memory-compare[hidden] {
+  display: none;
+}
+
+/* 有历史才分两栏；没有作答记录时保持原来的单栏「一张纸」观感 */
+.memory-compare.has-mine {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.memory-compare-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.memory-compare-mine {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 13px 16px 15px;
+  border-radius: 10px;
+  background: var(--mv-soft);
+}
+
+.memory-compare-mine[hidden] {
+  display: none;
+}
+
+.memory-compare-mine-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory-compare-mine-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--mv-muted);
+}
+
+/* 档位胶囊和历史条同色系，两处看到的颜色含义保持一致 */
+.memory-compare-rating {
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--mv-border);
+  border-radius: 999px;
+  background: var(--mv-surface);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--mv-text);
+}
+
+.memory-compare-rating[hidden] {
+  display: none;
+}
+
+.memory-compare-rating[data-rating="good"],
+.memory-compare-rating[data-rating="easy"] {
+  border-color: var(--mv-accent);
+  color: var(--mv-accent);
+}
+
+.memory-compare-rating[data-rating="again"] {
+  border-color: var(--mv-danger);
+  color: var(--mv-danger);
+}
+
+.memory-compare-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 15px;
+  line-height: 1.72;
+  color: var(--mv-text);
+}
+
+.memory-compare-reason {
+  margin: 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--mv-border);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--mv-muted);
+}
+
+.memory-compare-reason[hidden] {
+  display: none;
+}
+
+/* 分栏后左右都是浅底会糊成一片：左侧答案给白底描边当参照物，右侧保持弱化底色 */
+.memory-compare.has-mine .memory-card-back {
+  border: 1px solid var(--mv-border);
+  background: var(--mv-surface);
+}
+
+/* 卡片被压窄时两栏会挤成一条缝，直接退回上下排 */
+@container memory-card (max-width: 720px) {
+  .memory-compare.has-mine {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .memory-stage-foot {
@@ -7352,11 +7320,13 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   display: none;
 }
 
+/* 6 行起步，长答案由 JS 按内容撑高（syncMemoryAnswerInputHeight），
+   到 max-height 为止再内部滚动。不再挂 resize 手柄：高度已经跟着内容走，
+   留个拖动把柄只会和自动撑高打架。 */
 .memory-answer-input {
   width: 100%;
-  /* 作答经常是三五行，默认 3 行写长答案要一直滚；6 行起步，还能自己往下拖。 */
   min-height: 126px;
-  max-height: 340px;
+  max-height: min(46vh, 420px);
   padding: 10px 12px;
   border: 1px solid var(--mv-border);
   border-radius: 9px;
@@ -7365,7 +7335,8 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   font-size: 13.5px;
   line-height: 1.66;
   color: var(--mv-text);
-  resize: vertical;
+  resize: none;
+  overflow-y: auto;
   transition: border-color 0.15s ease;
 }
 
@@ -7476,11 +7447,24 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   font-size: 12px;
   line-height: 1.6;
   color: var(--mv-muted);
-  /* 理由是一句话，超过两行就截断，别把结果条撑成一段话 */
+  /* 理由是一句话，超过两行就截断，别把结果条撑成一段话。
+     截掉的部分靠「展开全文」看，见下面的 .is-expanded。 */
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* 展开态：摘掉 line-clamp 原样铺开，长度交给滚动区，不在这里再截一次。
+   父级同时改 flex-start，否则徽章会在多行理由里垂直居中、看着像压住了第一行。 */
+.memory-judge-reason.is-expanded {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+}
+
+.memory-judge-result.is-expanded {
+  align-items: flex-start;
 }
 
 .memory-judge-actions {
@@ -7623,30 +7607,9 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   display: none;
 }
 
+/* 展开 / 收起统一由卡片上的「全部记录」按钮驱动，这一行不再重复一次 */
 .memory-history-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 9px 14px;
-  border: none;
-  background: none;
-  font-family: inherit;
-  font-size: 12.5px;
-  color: var(--mv-muted);
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.memory-history-toggle:hover {
-  background: var(--mv-soft);
-  color: var(--mv-text);
-}
-
-.memory-history-toggle:focus-visible {
-  outline: 2px solid var(--mv-accent);
-  outline-offset: -2px;
+  display: none;
 }
 
 .memory-history-title {
@@ -7669,16 +7632,14 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   transform: rotate(90deg);
 }
 
+/* 展开后跟着页面滚，不再自己开一个内滚区（那正是第三根滚动条的来源） */
 .memory-history-list {
   margin: 0;
-  padding: 0 12px 12px;
+  padding: 10px 12px 12px;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 280px;
-  overflow: auto;
-  scrollbar-gutter: stable;
 }
 
 .memory-history-list[hidden] {
@@ -7697,7 +7658,7 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-right: 46px;
+  padding-right: 92px;
 }
 
 .memory-history-badge {
@@ -7757,31 +7718,51 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   display: none;
 }
 
-/* 删除按钮平时弱化显示（让「可删」这件事看得见），悬停时变红 */
-.memory-history-remove {
+/* 条目右上角两个动作：对照（放进右栏）和删除 */
+.memory-history-actions {
   position: absolute;
   top: 7px;
   right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.memory-history-compare,
+.memory-history-remove {
   padding: 1px 6px;
   border: 1px solid transparent;
   border-radius: 5px;
   background: none;
   font-family: inherit;
   font-size: 11px;
+  line-height: 1.6;
   color: var(--mv-muted);
   cursor: pointer;
   opacity: 0.55;
   transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
+.memory-history-item:hover .memory-history-compare,
 .memory-history-item:hover .memory-history-remove,
+.memory-history-compare:focus-visible,
 .memory-history-remove:focus-visible {
   opacity: 1;
+}
+
+.memory-history-compare:hover {
+  border-color: var(--mv-border);
+  color: var(--mv-text);
 }
 
 .memory-history-remove:hover {
   border-color: var(--mv-border);
   color: var(--mv-danger);
+}
+
+/* 正在右栏对照的那条：左边框给个强调色，列表和卡片对得上 */
+.memory-history-item.is-compared {
+  border-color: var(--mv-accent);
 }
 
 .memory-hint {

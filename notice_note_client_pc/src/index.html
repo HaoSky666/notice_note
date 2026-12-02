@@ -34,49 +34,23 @@
         } catch (e) {}
       })();
     </script>
-    <aside class="sidebar" id="sidebar" data-view-mode="all">
-      <div class="brand">
-        <button id="toggleSidebarButton" class="toolbar-btn" type="button" title="隐藏笔记列表" aria-label="隐藏笔记列表">
-          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M14 4.5v11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-            <path d="m10 6.5-3.5 3.5 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </button>
-        <div class="brand-actions">
-          <button id="refreshButton" class="toolbar-btn" type="button" title="刷新列表">
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M16.2 8a6.5 6.5 0 1 0 .1 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-              <path d="M16.2 3.8V8h-4.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
-          <button id="locateCurrentFileButton" class="toolbar-btn" type="button" title="定位当前文件" aria-label="定位当前文件" disabled>
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <circle cx="10" cy="10" r="5" stroke="currentColor" stroke-width="1.5"/>
-              <circle cx="10" cy="10" r="1.6" fill="currentColor"/>
-              <path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-          <button id="newDraftQuickButton" class="toolbar-btn" type="button" title="新建草稿" aria-label="新建草稿">
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M12.5 3.5l4 4L7 17H3v-4L12.5 3.5z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M10.5 5.5l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-          <div class="new-menu">
-            <button id="newNoteButton" class="toolbar-btn" type="button" title="新建">
-              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path d="M5 2.8h7l3 3v11.4H5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                <path d="M12 2.8v3h3M10 8.5v5M7.5 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
-            <div id="newMenuDropdown" class="new-menu-dropdown">
-              <button id="newDraftOption" class="new-menu-item">📝 新建草稿</button>
-              <button id="newNoteOption" class="new-menu-item">📄 新建笔记</button>
-              <button id="newFolderOption" class="new-menu-item">📁 新建文件夹</button>
-            </div>
-          </div>
-        </div>
+    <!-- 自绘标题栏（窗口 titleBarStyle: 'hidden'）：App 名和侧栏收缩按钮都在这一行，
+         右侧留白给系统的最小化/最大化/关闭覆盖层。整条是拖动区，按钮单独排除。 -->
+    <header class="app-titlebar" id="appTitlebar">
+      <button id="toggleSidebarButton" class="app-titlebar-toggle" type="button" title="隐藏笔记列表" aria-label="隐藏笔记列表">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M14 4.5v11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="m10 6.5-3.5 3.5 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <div class="app-titlebar-brand">
+        <img class="app-titlebar-icon" src="./assets/tray.png" alt="" draggable="false">
+        <span class="app-titlebar-name">Notice Note</span>
       </div>
+    </header>
+
+    <div class="app-shell">
+    <aside class="sidebar" id="sidebar" data-view-mode="all">
       <div class="sidebar-body">
         <nav class="library-view-switcher" aria-label="文件列表筛选">
           <button id="showAllFilesButton" class="library-view-button is-active" type="button" title="查看全部文件" aria-label="查看全部文件">
@@ -86,20 +60,12 @@
             </svg>
             <span>全部</span>
           </button>
-          <button id="showReminderCalendarButton" class="library-view-button" type="button" title="查看提醒日历" aria-label="查看提醒日历">
-            <svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-              <rect x="2.5" y="3.5" width="13" height="12" rx="2" stroke="currentColor" stroke-width="1.3"/>
-              <path d="M5.5 2v3M12.5 2v3M2.5 7h13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
-              <circle cx="6" cy="10" r=".8" fill="currentColor"/><circle cx="9" cy="10" r=".8" fill="currentColor"/><circle cx="12" cy="10" r=".8" fill="currentColor"/>
-            </svg>
-            <span>日历</span>
-          </button>
-          <button id="showDailyReviewButton" class="library-view-button" type="button" title="查看每日回顾清单" aria-label="查看每日回顾清单">
+          <button id="showDailyReviewButton" class="library-view-button" type="button" title="查看日记（按天归档的笔记与资料）" aria-label="查看日记">
             <svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true">
               <path d="M4 2.5h10v13l-5-3-5 3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
               <path d="m9 5 .8 1.6 1.8.3-1.3 1.2.3 1.8L9 9l-1.6.9.3-1.8-1.3-1.2 1.8-.3z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/>
             </svg>
-            <span>回顾</span>
+            <span>日记</span>
           </button>
           <button id="showMemoryButton" class="library-view-button" type="button" title="查看记忆卡（SM-2 间隔重复）" aria-label="查看记忆卡">
             <svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true">
@@ -118,6 +84,40 @@
           </button>
         </nav>
         <div class="sidebar-list-pane">
+          <div class="sidebar-tools">
+              <button id="refreshButton" class="toolbar-btn" type="button" title="刷新列表">
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M16.2 8a6.5 6.5 0 1 0 .1 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  <path d="M16.2 3.8V8h-4.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <button id="locateCurrentFileButton" class="toolbar-btn" type="button" title="定位当前文件" aria-label="定位当前文件" disabled>
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="10" cy="10" r="5" stroke="currentColor" stroke-width="1.5"/>
+                  <circle cx="10" cy="10" r="1.6" fill="currentColor"/>
+                  <path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+              </button>
+              <button id="newDraftQuickButton" class="toolbar-btn" type="button" title="新建草稿" aria-label="新建草稿">
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M12.5 3.5l4 4L7 17H3v-4L12.5 3.5z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M10.5 5.5l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+              </button>
+              <div class="new-menu">
+                <button id="newNoteButton" class="toolbar-btn" type="button" title="新建">
+                  <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5 2.8h7l3 3v11.4H5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                    <path d="M12 2.8v3h3M10 8.5v5M7.5 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+                <div id="newMenuDropdown" class="new-menu-dropdown">
+                  <button id="newDraftOption" class="new-menu-item">📝 新建草稿</button>
+                  <button id="newNoteOption" class="new-menu-item">📄 新建笔记</button>
+                  <button id="newFolderOption" class="new-menu-item">📁 新建文件夹</button>
+                </div>
+              </div>
+          </div>
           <div class="note-list-toolbar">
             <div class="breadcrumb" id="breadcrumb">
               <button class="breadcrumb-item active" data-folder-id="">全部文件</button>
@@ -133,12 +133,6 @@
           <div id="noteList" class="note-list"></div>
         </div>
       </div>
-      <button id="showSidebarButton" class="sidebar-open-button collapsed-sidebar-button" type="button" title="显示笔记列表" aria-label="显示笔记列表">
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M6 4.5v11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          <path d="m10 6.5 3.5 3.5-3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
       <div id="sidebarMascot" class="sidebar-mascot" aria-hidden="true"></div>
       <div id="sidebarResizer" class="sidebar-resizer"></div>
     </aside>
@@ -168,16 +162,6 @@
         <button id="viewerSearchNext" type="button" title="下一个匹配项" aria-label="下一个匹配项">↓</button>
         <button id="viewerSearchClose" type="button" title="关闭搜索" aria-label="关闭搜索">×</button>
       </div>
-      <section id="dailyReviewBar" class="daily-review-bar" hidden>
-        <div class="daily-review-bar-copy">
-          <strong>今日回顾</strong>
-          <span id="dailyReviewLastTime">上次回顾：从未完成回顾</span>
-        </div>
-        <div class="daily-review-bar-actions">
-          <button id="deferDailyReviewButton" class="secondary-button" type="button">明天再看</button>
-          <button id="completeDailyReviewButton" class="primary-button" type="button">完成回顾</button>
-        </div>
-      </section>
       <div class="workspace-content">
       <section class="editor-panel">
         <div id="editorTopbar" class="topbar">
@@ -289,13 +273,35 @@
                   <button id="memoryEditCardButton" class="memory-stage-edit" type="button" title="编辑这张卡的正面和背面（E）">编辑</button>
                 </span>
               </div>
+              <!-- 对照条：翻面后把「看哪一次作答」做成翻页，右栏内容跟着换。
+                   没有历史时整条收起，卡片回到单栏。 -->
+              <div id="memoryCompareBar" class="memory-compare-bar" hidden>
+                <span class="memory-compare-bar-label">对照历史</span>
+                <button id="memoryComparePrev" class="memory-compare-step" type="button" aria-label="更早一次">‹</button>
+                <span id="memoryCompareIndex" class="memory-compare-index"></span>
+                <button id="memoryCompareNext" class="memory-compare-step" type="button" aria-label="更晚一次">›</button>
+                <span id="memoryCompareCount" class="memory-compare-count"></span>
+                <button id="memoryCompareAll" class="memory-compare-all" type="button">全部记录</button>
+              </div>
               <div class="memory-card-body">
                 <div class="memory-card-inner">
                   <div id="memoryCardFront" class="memory-card-front"></div>
-                  <div id="memoryCardBack" class="memory-card-back" hidden></div>
-                  <div id="memoryCardMnemonic" class="memory-card-mnemonic" hidden>
-                    <span class="memory-card-mnemonic-label">助记</span>
-                    <p id="memoryCardMnemonicText" class="memory-card-mnemonic-text"></p>
+                  <div id="memoryCompare" class="memory-compare">
+                    <div class="memory-compare-col">
+                      <div id="memoryCardBack" class="memory-card-back" hidden></div>
+                      <div id="memoryCardMnemonic" class="memory-card-mnemonic" hidden>
+                        <span class="memory-card-mnemonic-label">助记</span>
+                        <p id="memoryCardMnemonicText" class="memory-card-mnemonic-text"></p>
+                      </div>
+                    </div>
+                    <aside id="memoryCompareMine" class="memory-compare-mine" hidden>
+                      <div class="memory-compare-mine-head">
+                        <span class="memory-compare-mine-label">你的作答</span>
+                        <span id="memoryCompareRating" class="memory-compare-rating" hidden></span>
+                      </div>
+                      <p id="memoryCompareText" class="memory-compare-text"></p>
+                      <p id="memoryCompareReason" class="memory-compare-reason" hidden></p>
+                    </aside>
                   </div>
                 </div>
               </div>
@@ -314,6 +320,7 @@
                     <span id="memoryJudgeReason" class="memory-judge-reason"></span>
                   </div>
                   <div class="memory-judge-actions">
+                    <button id="memoryJudgeReasonToggle" class="memory-stage-edit" type="button" hidden>展开全文</button>
                     <button id="memoryJudgeOverrideButton" class="memory-stage-edit" type="button" title="模型判得不对时手动改一档">改判</button>
                     <button id="memoryJudgeNextButton" class="primary-button memory-judge-next" type="button">下一张</button>
                   </div>
@@ -540,6 +547,7 @@
       </div>
       <div id="workspaceMascot" class="workspace-mascot" aria-hidden="true"></div>
     </main>
+    </div>
 
     <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsDialogTitle">
       <form method="dialog" class="settings-card">
@@ -563,25 +571,11 @@
               </div>
               <button id="openThemePickerButton" class="secondary-button" type="button">浏览与切换主题...</button>
             </div>
-            <div class="settings-item">
-              <div class="settings-item-copy">
-                <strong id="dailyReviewEnabledLabel">工作日随机回顾</strong>
-                <p>周一至周五，每天从没有待提醒的回顾清单中选择一篇，标记为“今日回顾”。</p>
-              </div>
-              <label class="settings-switch" title="启用工作日随机回顾">
-                <input id="dailyReviewEnabledInput" type="checkbox" aria-labelledby="dailyReviewEnabledLabel">
-                <span></span>
-              </label>
-            </div>
-            <div class="daily-review-current">
-              <span>今日回顾</span>
-              <strong id="dailyReviewCurrentTitle">尚未选择</strong>
-            </div>
             <div class="settings-storage-card">
               <div class="settings-storage-heading">
                 <div>
                   <strong>存储位置</strong>
-                  <p>笔记、附件和资料文件所在的根目录；切换后新库从空白的提醒与回顾开始，旧库记录不会自动迁移</p>
+                  <p>笔记、附件和资料文件所在的根目录；切换后新库从空白的提醒与日记开始，旧库记录不会自动迁移</p>
                 </div>
               </div>
               <code id="settingsStoragePath" class="settings-storage-path"></code>
@@ -606,7 +600,7 @@
               <div class="settings-storage-heading">
                 <div>
                   <strong id="syncEnabledLabel">局域网同步</strong>
-                  <p>手机 App 在同一 WiFi 下直连本机，同步笔记、回顾与记忆卡；开启后需在防火墙放行 47820 端口。密码目录锁定时不参与同步，同步到手机的内容是明文</p>
+                  <p>手机 App 在同一 WiFi 下直连本机，同步笔记、日记与记忆卡；开启后需在防火墙放行 47820 端口。密码目录锁定时不参与同步，同步到手机的内容是明文</p>
                 </div>
                 <label class="settings-switch" title="启用局域网同步">
                   <input id="syncEnabledInput" type="checkbox" aria-labelledby="syncEnabledLabel">
