@@ -111,6 +111,10 @@ async function msetRunSync() {
       msetSyncStatus.textContent = `同步完成：${result.noteCount} 篇笔记 · ${result.resourceCount} 个资料 · 下载 ${result.assetDownloads} 个附件${result.pushed ? ' · 已回传复习进度' : ''}`;
     }
     msetRender();
+    // 顶部状态行拆掉后，从列表直接点同步没有任何可见反馈——弹一颗浮条顶上
+    if (!msettingsDialog.open) {
+      showToast(`同步完成：${result.noteCount} 篇笔记 · ${result.resourceCount} 个资料`);
+    }
   } catch (error) {
     if (syncProgressText) {
       syncProgressText.textContent = `同步失败：${error.message || '网络错误'}`;
@@ -119,6 +123,9 @@ async function msetRunSync() {
       syncProgressCloseButton.hidden = false;
     }
     msetRender();
+    if (!msettingsDialog.open) {
+      showToast(`同步失败：${error.message || '网络错误'}`);
+    }
   } finally {
     if (msetSyncButton) {
       msetSyncButton.disabled = !NoticeNoteStore.getConnection();

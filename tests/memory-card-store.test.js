@@ -229,3 +229,33 @@ test('buildMemorySnapshot 的类型筛选大小写不敏感，不传类型就是
   assert.equal(all.type, null);
   assert.equal(all.stats.allTotal, 2);
 });
+
+test('buildMemorySnapshot 支持父级类型筛选（树形控件点父节点）', () => {
+  const cards = [
+    createCard({ front: 'a', back: 'a', types: ['mysql.事务.细节'] }, NOW),
+    createCard({ front: 'b', back: 'b', types: ['mysql.事务.地图'] }, NOW),
+    createCard({ front: 'c', back: 'c', types: ['mysql.索引.细节'] }, NOW),
+    createCard({ front: 'd', back: 'd', types: ['kafka.消费.细节'] }, NOW)
+  ];
+
+  const all = buildMemorySnapshot(cards, {}, NOW, {});
+  assert.equal(all.type, null);
+  assert.equal(all.stats.total, 4);
+
+  const mysql = buildMemorySnapshot(cards, {}, NOW, { type: 'mysql' });
+  assert.equal(mysql.type, 'mysql');
+  assert.equal(mysql.stats.total, 3, 'mysql 要带上所有子类型');
+
+  const txn = buildMemorySnapshot(cards, {}, NOW, { type: 'mysql.事务' });
+  assert.equal(txn.type, 'mysql.事务');
+  assert.equal(txn.stats.total, 2);
+
+  const leaf = buildMemorySnapshot(cards, {}, NOW, { type: 'mysql.事务.细节' });
+  assert.equal(leaf.type, 'mysql.事务.细节');
+  assert.equal(leaf.stats.total, 1);
+
+  // 目录里不存在的名字仍然回全部，避免界面卡在一个空类型上
+  const missing = buildMemorySnapshot(cards, {}, NOW, { type: 'oracle' });
+  assert.equal(missing.type, null);
+  assert.equal(missing.stats.total, 4);
+});

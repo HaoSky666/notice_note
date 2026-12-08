@@ -1700,7 +1700,12 @@ async function clearFolderPasswordForFolder(folderId) {
   if (!currentPassword) {
     return;
   }
-  if (!confirm(`确定清除文件夹「${folder.name}」的访问密码吗？`)) {
+  const confirmed = await showAppConfirm({
+    title: "清除访问密码",
+    message: `确定清除文件夹「${folder.name}」的访问密码吗？`,
+    okText: "清除",
+  });
+  if (!confirmed) {
     return;
   }
   try {
@@ -1720,7 +1725,12 @@ async function deleteFolder(folderId) {
       ? `确定将文件夹「${folder.name}」移到回收站吗？该文件夹下有 ${noteCount} 个笔记，将会一起移动。`
       : `确定将文件夹「${folder.name}」移到回收站吗？`;
 
-  if (!confirm(message)) return;
+  const confirmed = await showAppConfirm({
+    title: "移到回收站",
+    message,
+    okText: "移到回收站",
+  });
+  if (!confirmed) return;
 
   try {
     await window.noticeNote.deleteFolder(folderId);

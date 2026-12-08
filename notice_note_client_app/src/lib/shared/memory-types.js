@@ -81,12 +81,76 @@
     return normalizeCardTypes(card && card.types).some((item) => item.toLowerCase() === key);
   }
 
+  // 树形筛选要支持「点父节点看整棵子树」：'mysql.事务' 也要命中 'mysql.事务.细节'。
+  // 和 hasCardType 分开，是因为精确匹配还有别的调用方在用（比如编辑器判断重复）。
+  function matchesCardType(card, type) {
+    const name = normalizeTypeName(type);
+    if (!name) {
+      return false;
+    }
+    const key = name.toLowerCase();
+    return normalizeCardTypes(card && card.types).some((item) => {
+      const lower = item.toLowerCase();
+      return lower === key || lower.startsWith(`${key}.`);
+    });
+  }
+
+  // 类型目录是扁平的 'a.b.c'，树形控件要的是嵌套结构。
+  // 只做聚合：父节点的 count = 自身 + 所有子孙；同名层级大小写不同也并到一个节点。
+  // 不是 'a.b' 形态的名字（用户随手起的单段标签）直接当根节点，不硬拆。
+  function buildTypeTree(catalog) {
+    const roots = [];
+    const index = new Map();
+    for (const entry of Array.isArray(catalog) ? catalog : []) {
+      const name = normalizeTypeName(entry && entry.name);
+      if (!name) {
+        continue;
+      }
+      const count = Math.max(0, Math.round(Number(entry && entry.count) || 0));
+      const chain = /^[^.]+(\.[^.]+)+$/.test(name) ? name.split('.') : [name];
+      let path = '';
+      let siblings = roots;
+      for (let i = 0; i < chain.length; i += 1) {
+        path = path ? `${path}.${chain[i]}` : chain[i];
+        const key = path.toLowerCase();
+        let node = index.get(key);
+        if (!node) {
+          node = {
+            name: chain[i],
+            full: path,
+            depth: i,
+            ownCount: 0,
+            count: 0,
+            children: []
+          };
+          index.set(key, node);
+          siblings.push(node);
+        }
+        if (i === chain.length - 1) {
+          node.ownCount += count;
+        }
+        siblings = node.children;
+      }
+    }
+    const finalize = (nodes) => {
+      for (const node of nodes) {
+        finalize(node.children);
+        node.count = node.ownCount + node.children.reduce((sum, child) => sum + child.count, 0);
+      }
+      nodes.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    };
+    finalize(roots);
+    return roots;
+  }
+
   return {
     MAX_CARD_TYPES,
     MAX_TYPE_NAME_LENGTH,
     normalizeTypeName,
     normalizeCardTypes,
     collectCardTypes,
-    hasCardType
+    hasCardType,
+    matchesCardType,
+    buildTypeTree
   };
 });

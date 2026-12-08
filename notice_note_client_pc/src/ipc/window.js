@@ -4,4 +4,10 @@ module.exports = function registerWindowIpc(ctx) {
   const { ipcMain } = ctx;
 
   ipcMain.handle('window:titlebar-theme', (_event, payload) => ctx.applyTitleBarOverlay(payload));
+
+  // 原生 confirm/alert 是模态窗口，关掉之后 webContents 不会自己抢回系统焦点：
+  // document.hasFocus() 一直是 false，CodeMirror 不认为编辑器聚焦、不画光标，
+  // 用户体感是「弹完确认框后光标点不出来，要等一会儿/多点几下」。
+  // renderer 里的 window.focus() 实测无效，必须由主进程 focus 窗口再 focus webContents。
+  ipcMain.on('window:refocus', () => ctx.refocusMainWindow());
 };

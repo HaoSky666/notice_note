@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('noticeNote', {
   ),
   // 标题栏是页面自绘的，窗口按钮覆盖层的颜色要跟着界面主题走
   setTitleBarTheme: (payload) => ipcRenderer.invoke('window:titlebar-theme', payload),
+  // 原生 confirm/alert 关闭后窗口焦点丢了，渲染层自己抢不回来，只能让主进程把焦点还回来
+  refocusWindow: () => ipcRenderer.send('window:refocus'),
   setReviewDate: (entry, reviewDate) => ipcRenderer.invoke('entries:set-review-date', entry, reviewDate),
   addDayReminder: (dayKey, date) => ipcRenderer.invoke('day-reminders:add', dayKey, date),
   updateDayReminderDate: (id, date) => ipcRenderer.invoke('day-reminders:update-date', id, date),

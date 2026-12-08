@@ -104,7 +104,6 @@ const fileViewerOpenExternalButton = document.querySelector("#fileViewerOpenExte
 let fileViewerToastTimer = null;
 let skipNextFileReload = false;
 const newDraftOption = document.querySelector("#newDraftOption");
-const newDraftQuickButton = document.querySelector("#newDraftQuickButton");
 const draftSaveDialog = document.querySelector("#draftSaveDialog");
 const cancelDraftSaveDialogButton = document.querySelector("#cancelDraftSaveDialogButton");
 const draftTitleInput = document.querySelector("#draftTitleInput");
@@ -255,3 +254,81 @@ const memoryMnemonicTextarea = document.querySelector("#memoryMnemonicTextarea")
 const memoryMnemonicCloseButton = document.querySelector("#memoryMnemonicCloseButton");
 const memoryMnemonicCancelButton = document.querySelector("#memoryMnemonicCancelButton");
 const memoryMnemonicSaveButton = document.querySelector("#memoryMnemonicSaveButton");
+
+// 原生 confirm/alert 是模态窗口，关掉之后窗口拿不回系统焦点：
+// document.hasFocus() 一直是 false，CodeMirror 就认为编辑器没聚焦 → 不画光标，
+// 用户看到的是「删完文件/弹完提示后光标点不出来，要过一会儿才行」。
+// 渲染层自己 window.focus() 实测无效（主进程不认），只能让主进程 focus 窗口 + webContents。
+// 包在最前面统一处理，比在每个调用点补一句靠谱——项目里 confirm/alert 有二十多处。
+(function patchNativeDialogsRefocus() {
+  const refocus = () => window.noticeNote?.refocusWindow?.();
+
+  const nativeConfirm = typeof window.confirm === "function"
+    ? window.confirm.bind(window)
+    : () => true;
+  window.confirm = (message) => {
+    try {
+      return nativeConfirm(message);
+    } finally {
+      refocus();
+    }
+  };
+
+  const nativeAlert = typeof window.alert === "function"
+    ? window.alert.bind(window)
+    : () => {};
+  window.alert = (message) => {
+    try {
+      return nativeAlert(message);
+    } finally {
+      refocus();
+    }
+  };
+})();
+
+// 页面内确认框。删除笔记这种「确认完马上就要回到编辑器继续打字」的操作不能再走原生 confirm：
+// 原生模态关掉后窗口拿不回系统焦点（见上面的补丁），只能靠主进程反复 focus 赌时机，
+// 机器慢一点就全落在模态销毁之前，用户体感就是「删完光标点不出来」。
+// 换成 <dialog> 后整条焦点链都在渲染进程里，不碰系统焦点。
+const appConfirmDialog = document.querySelector("#appConfirmDialog");
+const appConfirmTitle = document.querySelector("#appConfirmTitle");
+const appConfirmMessage = document.querySelector("#appConfirmMessage");
+const appConfirmOkButton = document.querySelector("#appConfirmOkButton");
+const appConfirmCancelButton = document.querySelector("#appConfirmCancelButton");
+
+let pendingAppConfirmResolve = null;
+
+function resolveAppConfirm(result) {
+  const resolve = pendingAppConfirmResolve;
+  pendingAppConfirmResolve = null;
+  if (appConfirmDialog?.open) {
+    appConfirmDialog.close();
+  }
+  if (typeof resolve === "function") {
+    resolve(result);
+  }
+}
+
+function showAppConfirm({
+  title = "确认",
+  message = "",
+  okText = "确定",
+  cancelText = "取消",
+} = {}) {
+  if (!appConfirmDialog) {
+    // 结构缺失时退回原生，至少不会静默吞掉确认
+    return Promise.resolve(window.confirm(message));
+  }
+  // 上一次还没结算就又被调用：按取消结算，别留一个永远不 resolve 的 Promise
+  resolveAppConfirm(false);
+  if (appConfirmTitle) appConfirmTitle.textContent = title;
+  if (appConfirmMessage) appConfirmMessage.textContent = message;
+  if (appConfirmOkButton) appConfirmOkButton.textContent = okText;
+  if (appConfirmCancelButton) appConfirmCancelButton.textContent = cancelText;
+  appConfirmDialog.showModal();
+  // 焦点默认落在「取消」：删除不可逆，连着敲回车不该直接把笔记删掉
+  appConfirmCancelButton?.focus();
+  return new Promise((resolve) => {
+    pendingAppConfirmResolve = resolve;
+  });
+}

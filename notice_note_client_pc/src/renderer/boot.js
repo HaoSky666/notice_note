@@ -196,7 +196,8 @@
 
 
 
-// 启动画面（DSH 风格）：进度环弧长 72°→288°，加载完成后淡出移除
+// 启动画面：骨架沿用 DSH boot screen 的进度环（弧长 72°→288°），
+// 配色和标识跟随当前主题；加载完成后淡出移除
 const BOOT_ARC_MIN = 72;
 const BOOT_ARC_SPAN = 216;
 const BOOT_DISMISS_FADE_MS = 350;
@@ -206,7 +207,7 @@ function setBootProgress(ratio) {
   const spinner = document.getElementById("bootSpinner");
   if (!spinner || bootDismissed) return;
   const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
-  spinner.style.setProperty("--dsh-boot-arc", `${Math.round(BOOT_ARC_MIN + clamped * BOOT_ARC_SPAN)}deg`);
+  spinner.style.setProperty("--boot-arc", `${Math.round(BOOT_ARC_MIN + clamped * BOOT_ARC_SPAN)}deg`);
 }
 
 function dismissBootScreen() {
@@ -381,6 +382,20 @@ settingsButton.addEventListener("click", () => {
 closeSettingsDialogButton.addEventListener("click", () => {
   settingsDialog.close();
 });
+// 点设置弹窗外面的遮罩空白也能关。手机上早就这样，桌面端对齐同一预期。
+// 用坐标判断落点：点弹窗自身的边缘（padding 为 0，但有 1px 描边）时
+// target 也是 dialog，只看 target 会把「点边缘」误当「点外面」。
+settingsDialog.addEventListener("click", (event) => {
+  if (event.target !== settingsDialog) {
+    return;
+  }
+  const rect = settingsDialog.getBoundingClientRect();
+  const outside = event.clientX < rect.left || event.clientX > rect.right
+    || event.clientY < rect.top || event.clientY > rect.bottom;
+  if (outside) {
+    settingsDialog.close();
+  }
+});
 saveAiJudgeButton?.addEventListener("click", () => {
   saveAiJudgeSettings().catch((error) => window.showErrorToast?.(error, "保存失败"));
 });
@@ -532,9 +547,6 @@ locateCurrentFileButton.addEventListener("click", () => {
   if (tab) {
     syncSidebarToWorkspaceTab(tab);
   }
-});
-newDraftQuickButton?.addEventListener("click", () => {
-  createDraft();
 });
 newDraftOption.addEventListener("click", () => {
   newMenuDropdown.classList.remove("is-open");
@@ -785,7 +797,12 @@ document.addEventListener("contextmenu", (event) => {
     }),
     createContextMenuItem("删除图片", async () => {
       hideContextMenu();
-      if (!confirm("确定从笔记中移除这张图片，并将图片文件移到回收站吗？")) {
+      const confirmed = await showAppConfirm({
+        title: "删除图片",
+        message: "确定从笔记中移除这张图片，并将图片文件移到回收站吗？",
+        okText: "移除并删除",
+      });
+      if (!confirmed) {
         return;
       }
       if (markdownEditor && activeNoteId) {
@@ -1112,6 +1129,28 @@ unsavedNoteDialog?.addEventListener("cancel", (event) => {
     const cb = pendingUnsavedNoteResolve;
     pendingUnsavedNoteResolve = null;
     cb("cancel");
+  }
+});
+
+appConfirmOkButton?.addEventListener("click", () => resolveAppConfirm(true));
+
+appConfirmCancelButton?.addEventListener("click", () => resolveAppConfirm(false));
+
+appConfirmDialog?.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  resolveAppConfirm(false);
+});
+
+// 点遮罩空白 = 取消。内边距上的点击 target 也是 dialog，所以按坐标判断落点在不在盒子里。
+appConfirmDialog?.addEventListener("click", (event) => {
+  if (event.target !== appConfirmDialog) {
+    return;
+  }
+  const rect = appConfirmDialog.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) {
+    resolveAppConfirm(false);
   }
 });
 

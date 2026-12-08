@@ -5,6 +5,9 @@
 let memType = null;
 let memSession = null;
 let memShowList = false;
+// 类型树的展开态只活在渲染层，不落盘：切走再回来还保留点开过的节点。
+let memTypeTreeOpen = false;
+const memTypeExpanded = new Set();
 
 const MEM_RATING_LABELS = { again: '重来', hard: '困难', good: '良好', easy: '简单' };
 
@@ -24,6 +27,40 @@ function memGetSnapshot() {
 
 function memFindCard(cardId) {
   return (memGetLibrary()?.memory?.cards || []).find((card) => card.id === cardId) || null;
+}
+
+// 调度指纹：同步/导入会把电脑上已复习过的卡片状态整份拉过来，
+// 会话里还攥着旧的那张，界面就会让人重做一道已经在电脑上做过的题。
+function memCardScheduleKey(card) {
+  if (!card) {
+    return '';
+  }
+  return [card.state, card.dueAt, card.interval, card.reps, card.lastReviewedAt].join('|');
+}
+
+// 会话里那张卡已经不成立了就丢掉：被删掉，或者调度被电脑改过（复习过 / 改过到期时间）。
+// 自己刚评过分的会话不参与比对——评分本来就会改卡，结果面要留着。
+function memDropStaleSession() {
+  const session = memSession;
+  if (!session) {
+    return false;
+  }
+  const card = memFindCard(session.cardId);
+  const stale = !card
+    || (!session.ratedOnce && memCardScheduleKey(card) !== memCardScheduleKey(session.preCard));
+  if (!stale) {
+    return false;
+  }
+  memSession = null;
+  return true;
+}
+
+// 切到记忆 Tab 时调用：上一题已经结算（停在结果面）就翻篇，进来直接出下一题。
+// 作答中的会话保留，别把写了一半的答案冲掉。
+function memEnterTab() {
+  if (memSession?.ratedOnce) {
+    memSession = null;
+  }
 }
 
 function memCreateSession(card) {
@@ -606,6 +643,196 @@ function memRenderStudy() {
   }
 }
 
+function memTypeKey(value) {
+  return String(value == null ? '' : value).trim().toLowerCase();
+}
+
+// 打开树时把当前筛选的祖先链展开，否则选中的叶子藏在折叠节点里，看不出自己在哪。
+function memExpandTypeAncestors(typeName) {
+  const name = String(typeName || '').trim();
+  if (!name.includes('.')) {
+    return;
+  }
+  const parts = name.split('.');
+  for (let i = 1; i < parts.length; i += 1) {
+    memTypeExpanded.add(memTypeKey(parts.slice(0, i).join('.')));
+  }
+}
+
+// 点已选中的那一项不重复清会话，只把树收起来。
+function memSelectType(typeName) {
+  const next = typeName || null;
+  memTypeTreeOpen = false;
+  if (memTypeKey(next) === memTypeKey(memType)) {
+    memRenderTypeBar();
+    return;
+  }
+  memType = next;
+  memSession = null;
+  memRender();
+}
+
+// 一个树节点：箭头只管展开，名称和空白处管筛选。
+// 行用 div 而不是 button，因为箭头本身是 button，嵌套 button 不合法。
+function memCreateTypeRow(node) {
+  const hasChildren = node.children.length > 0;
+  const expanded = hasChildren && memTypeExpanded.has(memTypeKey(node.full));
+
+  const item = document.createElement('div');
+  item.className = 'mem-type-node';
+  item.dataset.typeKey = node.full;
+  item.setAttribute('role', 'treeitem');
+  item.style.setProperty('--mem-type-depth', String(node.depth));
+  if (hasChildren) {
+    item.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  }
+
+  const row = document.createElement('div');
+  row.className = 'mem-type-row';
+  if (memTypeKey(node.full) === memTypeKey(memType)) {
+    row.classList.add('is-active');
+  }
+  // 阻止冒泡：树的点击会重画/整页重渲染，冒泡到 document 时 target 已经脱离文档，
+  // 外部点击监听会把它当成「点了树外面」，刚展开就被收起来。
+  row.addEventListener('click', (event) => {
+    event.stopPropagation();
+    memSelectType(node.full);
+  });
+
+  if (hasChildren) {
+    const caret = document.createElement('button');
+    caret.type = 'button';
+    caret.className = 'mem-type-caret';
+    caret.textContent = '▸';
+    if (expanded) {
+      caret.classList.add('is-open');
+    }
+    caret.setAttribute('aria-label', `${expanded ? '收起' : '展开'}${node.full}`);
+    caret.addEventListener('click', (event) => {
+      // 别让展开顺带把筛选也切了。
+      event.stopPropagation();
+      const key = memTypeKey(node.full);
+      if (expanded) {
+        memTypeExpanded.delete(key);
+      } else {
+        memTypeExpanded.add(key);
+      }
+      memRenderTypeBar();
+      // 展开出来的子节点可能落在树的滚动区下面，把它带进可视范围（只滚树，不动整页）。
+      const treeBox = document.querySelector('#memTypeTree');
+      const target = [...(treeBox?.querySelectorAll('.mem-type-node') || [])]
+        .find((item) => item.dataset.typeKey === node.full);
+      target?.scrollIntoView({ block: 'nearest' });
+    });
+    row.append(caret);
+  } else {
+    const spacer = document.createElement('span');
+    spacer.className = 'mem-type-caret is-leaf';
+    spacer.setAttribute('aria-hidden', 'true');
+    row.append(spacer);
+  }
+
+  const label = document.createElement('span');
+  label.className = 'mem-type-label';
+  label.textContent = node.name;
+  const count = document.createElement('small');
+  count.className = 'mem-type-count';
+  count.textContent = String(node.count);
+  row.append(label, count);
+  item.append(row);
+
+  if (hasChildren && expanded) {
+    const group = document.createElement('div');
+    group.className = 'mem-type-children';
+    group.setAttribute('role', 'group');
+    for (const child of node.children) {
+      group.append(memCreateTypeRow(child));
+    }
+    item.append(group);
+  }
+  return item;
+}
+
+// 类型条只在自身里重画：展开/收起不能走整页 memRender，
+// 否则正在输入的作答草稿会被清掉（textarea 的值只在提交时写回 session）。
+// 卡片全量来自 snapshot.types / stats.allTotal，筛选后类型目录也不会缩水。
+function memRenderTypeBar(host, snapshotInput) {
+  const bar = host || document.querySelector('#memTypeBar');
+  if (!bar) {
+    return;
+  }
+  const snapshot = snapshotInput || memGetSnapshot();
+  const catalog = snapshot.types || [];
+  bar.hidden = catalog.length === 0;
+  bar.innerHTML = '';
+  if (catalog.length === 0) {
+    memTypeTreeOpen = false;
+    return;
+  }
+
+  const tree = window.NoticeNoteMemoryTypes?.buildTypeTree(catalog) || [];
+  const allTotal = snapshot.stats?.allTotal ?? snapshot.cards.length;
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'mem-type-trigger';
+  trigger.setAttribute('aria-haspopup', 'tree');
+  trigger.setAttribute('aria-expanded', memTypeTreeOpen ? 'true' : 'false');
+  const triggerLabel = document.createElement('span');
+  triggerLabel.className = 'mem-type-trigger-label';
+  triggerLabel.textContent = memType || '全部类型';
+  const triggerCount = document.createElement('small');
+  triggerCount.className = 'mem-type-trigger-count';
+  triggerCount.textContent = String(memType ? snapshot.cards.length : allTotal);
+  const triggerCaret = document.createElement('span');
+  triggerCaret.className = 'mem-type-trigger-caret';
+  triggerCaret.setAttribute('aria-hidden', 'true');
+  triggerCaret.textContent = '▾';
+  if (memTypeTreeOpen) {
+    triggerCaret.classList.add('is-open');
+  }
+  trigger.append(triggerLabel, triggerCount, triggerCaret);
+  trigger.addEventListener('click', (event) => {
+    event.stopPropagation();
+    memTypeTreeOpen = !memTypeTreeOpen;
+    if (memTypeTreeOpen) {
+      memExpandTypeAncestors(memType);
+    }
+    memRenderTypeBar(bar);
+  });
+
+  const treeBox = document.createElement('div');
+  treeBox.className = 'mem-type-tree';
+  treeBox.id = 'memTypeTree';
+  treeBox.hidden = !memTypeTreeOpen;
+  treeBox.setAttribute('role', 'tree');
+  treeBox.setAttribute('aria-label', '记忆卡类型');
+
+  const allRow = document.createElement('div');
+  allRow.className = 'mem-type-row is-all';
+  if (!memType) {
+    allRow.classList.add('is-active');
+  }
+  const allLabel = document.createElement('span');
+  allLabel.className = 'mem-type-label';
+  allLabel.textContent = '全部';
+  const allCount = document.createElement('small');
+  allCount.className = 'mem-type-count';
+  allCount.textContent = String(allTotal);
+  allRow.append(allLabel, allCount);
+  allRow.addEventListener('click', (event) => {
+    event.stopPropagation();
+    memSelectType(null);
+  });
+  treeBox.append(allRow);
+
+  for (const node of tree) {
+    treeBox.append(memCreateTypeRow(node));
+  }
+
+  bar.append(trigger, treeBox);
+}
+
 function memRender() {
   const panel = document.querySelector('#memoryPanel');
   if (!panel) {
@@ -652,32 +879,13 @@ function memRender() {
   }
   panel.append(statsRow);
 
-  // 类型筛选
+  // 类型筛选：类型名是 '领域.主题.层级'，平铺 chip 会随卡片增长铺满好几行，
+  // 换成「当前筛选 ▾」+ 内联树：点父节点筛整棵子树，点箭头只展开。
   const typeBar = document.createElement('div');
   typeBar.className = 'mem-type-bar';
-  const allChip = document.createElement('button');
-  allChip.type = 'button';
-  allChip.className = memType ? 'mem-type-chip' : 'mem-type-chip is-active';
-  allChip.textContent = `全部 ${stats.allTotal}`;
-  allChip.addEventListener('click', () => {
-    memType = null;
-    memSession = null;
-    memRender();
-  });
-  typeBar.append(allChip);
-  for (const type of snapshot.types) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = memType === type.name ? 'mem-type-chip is-active' : 'mem-type-chip';
-    chip.textContent = `${type.name} ${type.count}`;
-    chip.addEventListener('click', () => {
-      memType = type.name;
-      memSession = null;
-      memRender();
-    });
-    typeBar.append(chip);
-  }
+  typeBar.id = 'memTypeBar';
   panel.append(typeBar);
+  memRenderTypeBar(typeBar, snapshot);
 
   const status = document.createElement('p');
   status.id = 'memStatus';
@@ -691,6 +899,8 @@ function memRender() {
   panel.append(study);
   // 进入页面 / 切筛选后自动取下一张（学习中到期 → 到期复习 → 限额内新卡），
   // 与 PC 记忆页一致；队列真为空时才显示休息提示。
+  // 先校验会话：同步过来的新调度一旦变了，这道题就不该再出。
+  memDropStaleSession();
   if (!memSession) {
     const queue = {
       learning: snapshot.queue.learning.map(memFindCard).filter(Boolean),
@@ -749,4 +959,17 @@ document.querySelector('#memMnemonicCancel')?.addEventListener('click', memClose
 document.querySelector('#memMnemonicDelete')?.addEventListener('click', memDeleteMnemonic);
 document.querySelector('#memMnemonicDialog')?.addEventListener('close', () => {
   memMnemonicEditingId = null;
+});
+
+// 类型树是悬浮层：点树外面（含别的 Tab、卡片、空白）就收起，别让它一直盖在内容上。
+// 不拦这次点击——拦了用户会以为界面卡住，点哪都没反应。
+document.addEventListener('click', (event) => {
+  if (!memTypeTreeOpen) {
+    return;
+  }
+  if (event.target.closest && event.target.closest('#memTypeBar')) {
+    return;
+  }
+  memTypeTreeOpen = false;
+  memRenderTypeBar();
 });

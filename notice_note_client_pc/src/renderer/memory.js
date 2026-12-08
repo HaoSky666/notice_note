@@ -263,8 +263,14 @@ async function openMemoryView() {
   memoryViewMode = "study";
   // 每次进视图都重取一次：跨天、外部改过文件、切换笔记库后都能立刻对齐。
   await ensureMemorySnapshot(true);
-  if (!getMemoryCardById(memoryCurrentCardId)) {
-    memoryCurrentCardId = getMemoryQueueIds()[0] || memorySnapshot.cards[0]?.id || null;
+  // 当前卡可能已经不在待学队列里（别处复习过、同步后 dueAt 推后、跨天重排）。
+  // 还停在它上面就是「明明复习过，点记忆还是这道」：换成本轮第一张。
+  const queueIds = getMemoryQueueIds();
+  if (queueIds.length > 0 && !queueIds.includes(memoryCurrentCardId)) {
+    memoryCurrentCardId = queueIds[0];
+  } else if (!getMemoryCardById(memoryCurrentCardId)) {
+    // 队列空（今天都复习完了）时保留手上的卡，别跌进「还没有记忆卡」的空态。
+    memoryCurrentCardId = queueIds[0] || memorySnapshot.cards[0]?.id || null;
   }
   memoryRevealed = false;
   resetMemoryJudgeState();
@@ -324,7 +330,111 @@ function renderMemoryStats() {
   }
 }
 
-// 类型切换条：没有任何类型时整条隐藏（不给空牌组留一个孤零零的「全部」）。
+// 类型树弹层的 UI 状态：展开过哪些节点（存 full 路径小写）、弹层开着没有。
+// 只活在渲染层，不落盘；切走再回来时展开记录还在，不用重新点一遍。
+const memoryTypeTreeExpanded = new Set();
+let memoryTypePickerOpen = false;
+
+function memoryTypeKey(value) {
+  return String(value == null ? "" : value).trim().toLowerCase();
+}
+
+// 打开弹层时把当前筛选的祖先链展开，否则选中的叶子藏在折叠节点里，看不出自己在哪。
+function expandMemoryTypeAncestors(typeName) {
+  const name = String(typeName || "").trim();
+  if (!name || !name.includes(".")) {
+    return;
+  }
+  const parts = name.split(".");
+  for (let i = 1; i < parts.length; i += 1) {
+    memoryTypeTreeExpanded.add(memoryTypeKey(parts.slice(0, i).join(".")));
+  }
+}
+
+function selectMemoryType(typeName) {
+  memoryTypePickerOpen = false;
+  // 点已经选中的那一项不重复请求，只把弹层收起来。
+  if (memoryTypeKey(typeName) === memoryTypeKey(memoryTypeFilter)) {
+    renderMemoryTypeBar();
+    return;
+  }
+  setMemoryTypeFilter(typeName || null);
+}
+
+// 一个树节点：箭头只管展开，名称和空白处管筛选。
+// 行用 div 而不是 button，因为箭头本身是 button，嵌套 button 不合法。
+function createMemoryTypeRow(node) {
+  const hasChildren = node.children.length > 0;
+  const expanded = hasChildren && memoryTypeTreeExpanded.has(memoryTypeKey(node.full));
+
+  const item = document.createElement("div");
+  item.className = "memory-type-node";
+  item.setAttribute("role", "treeitem");
+  item.style.setProperty("--memory-type-depth", String(node.depth));
+  if (hasChildren) {
+    item.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+
+  const row = document.createElement("div");
+  row.className = "memory-type-row";
+  if (memoryTypeKey(node.full) === memoryTypeKey(memoryTypeFilter)) {
+    row.classList.add("is-active");
+  }
+  row.addEventListener("click", () => selectMemoryType(node.full));
+
+  if (hasChildren) {
+    const caret = document.createElement("button");
+    caret.type = "button";
+    caret.className = "memory-type-caret";
+    caret.textContent = "▸";
+    if (expanded) {
+      caret.classList.add("is-open");
+    }
+    caret.setAttribute("aria-label", `${expanded ? "收起" : "展开"}${node.full}`);
+    caret.addEventListener("click", (event) => {
+      // 别让展开顺带把筛选也切了。
+      event.stopPropagation();
+      const key = memoryTypeKey(node.full);
+      if (expanded) {
+        memoryTypeTreeExpanded.delete(key);
+      } else {
+        memoryTypeTreeExpanded.add(key);
+      }
+      renderMemoryTypeBar();
+    });
+    row.append(caret);
+  } else {
+    const spacer = document.createElement("span");
+    spacer.className = "memory-type-caret is-leaf";
+    spacer.setAttribute("aria-hidden", "true");
+    row.append(spacer);
+  }
+
+  const label = document.createElement("span");
+  label.className = "memory-type-label";
+  label.textContent = node.name;
+  label.title = node.full;
+  const count = document.createElement("small");
+  count.className = "memory-type-count";
+  count.textContent = String(node.count);
+  row.append(label, count);
+  item.append(row);
+
+  if (hasChildren && expanded) {
+    const group = document.createElement("div");
+    group.className = "memory-type-children";
+    group.setAttribute("role", "group");
+    for (const child of node.children) {
+      group.append(createMemoryTypeRow(child));
+    }
+    item.append(group);
+  }
+  return item;
+}
+
+// 类型筛选：类型名本来就是 '领域.主题.层级'，chip 平铺会随卡片增长铺满好几行，
+// 换成「当前筛选 ▾」的树形弹层：点父节点筛整棵子树，点箭头只展开。
+// 没有任何类型时整条隐藏（不给空牌组留一个孤零零的「全部」）。
 // 只有学习页展示 —— 编辑/参数页切类型会把正在编辑的卡筛出去，没必要冒这个险。
 function renderMemoryTypeBar() {
   if (!memoryTypeBar) {
@@ -335,34 +445,133 @@ function renderMemoryTypeBar() {
   memoryTypeBar.hidden = !visible;
   if (!visible) {
     memoryTypeBar.innerHTML = "";
+    memoryTypePickerOpen = false;
     return;
   }
-  const entries = [
-    { name: null, count: memorySnapshot?.stats?.allTotal ?? 0 },
-    ...catalog
-  ];
+
+  const tree = window.NoticeNoteMemoryTypes?.buildTypeTree(catalog) || [];
   memoryTypeBar.innerHTML = "";
-  for (const entry of entries) {
-    const isActive = entry.name ? entry.name === memoryTypeFilter : !memoryTypeFilter;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "memory-type-chip";
-    if (isActive) {
-      button.classList.add("is-active");
+
+  const picker = document.createElement("div");
+  picker.className = "memory-type-picker";
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "memory-type-trigger";
+  trigger.setAttribute("aria-haspopup", "tree");
+  trigger.setAttribute("aria-expanded", memoryTypePickerOpen ? "true" : "false");
+  trigger.title = "按类型筛选";
+
+  const triggerLabel = document.createElement("span");
+  triggerLabel.className = "memory-type-trigger-label";
+  triggerLabel.textContent = memoryTypeFilter || "全部类型";
+  const triggerCount = document.createElement("small");
+  triggerCount.className = "memory-type-trigger-count";
+  triggerCount.textContent = String(memorySnapshot?.stats?.total ?? 0);
+  const triggerCaret = document.createElement("span");
+  triggerCaret.className = "memory-type-trigger-caret";
+  triggerCaret.setAttribute("aria-hidden", "true");
+  triggerCaret.textContent = "▾";
+  if (memoryTypePickerOpen) {
+    triggerCaret.classList.add("is-open");
+  }
+  trigger.append(triggerLabel, triggerCount, triggerCaret);
+  trigger.addEventListener("click", () => {
+    memoryTypePickerOpen = !memoryTypePickerOpen;
+    if (memoryTypePickerOpen) {
+      expandMemoryTypeAncestors(memoryTypeFilter);
     }
-    const label = document.createElement("span");
-    label.textContent = entry.name || "全部";
-    const count = document.createElement("small");
-    count.textContent = String(entry.count);
-    button.append(label, count);
-    button.addEventListener("click", () => {
-      if (!isActive) {
-        setMemoryTypeFilter(entry.name);
-      }
-    });
-    memoryTypeBar.append(button);
+    renderMemoryTypeBar();
+  });
+
+  const popover = document.createElement("div");
+  popover.className = "memory-type-popover";
+  popover.hidden = !memoryTypePickerOpen;
+
+  const allRow = document.createElement("button");
+  allRow.type = "button";
+  allRow.className = "memory-type-row is-all";
+  if (!memoryTypeFilter) {
+    allRow.classList.add("is-active");
+  }
+  const allLabel = document.createElement("span");
+  allLabel.className = "memory-type-label";
+  allLabel.textContent = "全部";
+  const allCount = document.createElement("small");
+  allCount.className = "memory-type-count";
+  allCount.textContent = String(memorySnapshot?.stats?.allTotal ?? 0);
+  allRow.append(allLabel, allCount);
+  allRow.addEventListener("click", () => selectMemoryType(null));
+  popover.append(allRow);
+
+  if (tree.length > 0) {
+    const treeBox = document.createElement("div");
+    treeBox.className = "memory-type-tree";
+    treeBox.setAttribute("role", "tree");
+    treeBox.setAttribute("aria-label", "记忆卡类型");
+    for (const node of tree) {
+      treeBox.append(createMemoryTypeRow(node));
+    }
+    popover.append(treeBox);
+  }
+
+  picker.append(trigger, popover);
+  memoryTypeBar.append(picker);
+
+  // 弹层用 fixed：.memory-view 是 overflow:auto，absolute 会被容器裁掉、跟着内容滚。
+  // 每次重建都重新贴到触发器下方，下方放不开就翻到上面。
+  if (memoryTypePickerOpen) {
+    const anchor = trigger.getBoundingClientRect();
+    popover.style.top = `${Math.round(anchor.bottom + 6)}px`;
+    popover.style.left = `${Math.round(anchor.left)}px`;
+    const box = popover.getBoundingClientRect();
+    const overflowRight = box.right - (window.innerWidth - 12);
+    if (overflowRight > 0) {
+      popover.style.left = `${Math.max(12, Math.round(anchor.left - overflowRight))}px`;
+    }
+    if (box.bottom > window.innerHeight - 12 && anchor.top > box.height + 18) {
+      popover.style.top = `${Math.round(anchor.top - box.height - 6)}px`;
+    }
   }
 }
+
+// 点弹层外面收起。监听只绑一次，不随重建增长；trigger 在 .memory-type-picker 里，不会被误关。
+document.addEventListener("click", (event) => {
+  if (!memoryTypePickerOpen) {
+    return;
+  }
+  const target = event.target;
+  if (target instanceof Element && target.closest(".memory-type-picker")) {
+    return;
+  }
+  memoryTypePickerOpen = false;
+  renderMemoryTypeBar();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !memoryTypePickerOpen) {
+    return;
+  }
+  memoryTypePickerOpen = false;
+  renderMemoryTypeBar();
+});
+
+// 弹层是 fixed 定位，容器一滚就和触发器错位，直接收起来比跟着跑更省事。
+memoryView?.addEventListener("scroll", () => {
+  if (!memoryTypePickerOpen) {
+    return;
+  }
+  memoryTypePickerOpen = false;
+  renderMemoryTypeBar();
+}, { passive: true });
+
+window.addEventListener("resize", () => {
+  if (!memoryTypePickerOpen) {
+    return;
+  }
+  memoryTypePickerOpen = false;
+  renderMemoryTypeBar();
+});
 
 async function setMemoryTypeFilter(typeName) {
   if (!window.noticeNote?.filterMemoryCards) {
@@ -1443,7 +1652,12 @@ async function deleteMemoryCardFromEditor() {
   if (!memoryEditingCardId) {
     return;
   }
-  if (!window.confirm("删除这张卡片？它的复习记录也会一起删除。")) {
+  const confirmed = await showAppConfirm({
+    title: "删除卡片",
+    message: "删除这张卡片？它的复习记录也会一起删除。",
+    okText: "删除",
+  });
+  if (!confirmed) {
     return;
   }
   try {

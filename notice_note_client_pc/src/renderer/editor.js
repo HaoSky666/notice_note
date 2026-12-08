@@ -646,7 +646,10 @@ function renderEditor() {
   renderNoteList();
   renderWorkspaceTabs();
 }
-function mergeIncomingNotes(nextNotes) {
+// 用主进程返回的笔记列表替换本地，但保留仍有未保存编辑的笔记。
+// 切 tab 不会落盘（内容只活在内存 notes 里），所以任何「直接用磁盘版本覆盖 notes」
+// 都会把别的 tab 里正在编辑的内容冲成旧值——删除笔记时踩过这个坑。
+function mergeNotesPreservingDirty(nextNotes) {
   for (const n of nextNotes) {
     const saveState = noteSaveStates.get(n.id);
     if (!saveState?.dirty && !saveState?.inflight) {
@@ -672,6 +675,10 @@ function mergeIncomingNotes(nextNotes) {
   });
 
   notes = sortNotes(mergedNotes);
+  return notes;
+}
+function mergeIncomingNotes(nextNotes) {
+  mergeNotesPreservingDirty(nextNotes);
 
   if (activePdfId || activeResourceId) {
     if (reconcileWorkspaceTabs()) {
@@ -1092,8 +1099,16 @@ async function discardDraft(draftId) {
   const draft = draftsMap.get(draftId);
   if (!draft) return;
 
-  const confirmed = confirm(`确定丢弃草稿「${draft.title || "未命名草稿"}」吗？`);
-  if (!confirmed) return;
+  const confirmed = await showAppConfirm({
+    title: "丢弃草稿",
+    message: `确定丢弃草稿「${draft.title || "未命名草稿"}」吗？`,
+    okText: "丢弃",
+  });
+  if (!confirmed) {
+    // 取消后草稿还在编辑器里，焦点还给正文，别让用户再点一下
+    focusEditorAfterAutoSwitch();
+    return;
+  }
 
   const tabKey = getWorkspaceTabKey("draft", draftId);
   draftsMap.delete(draftId);
@@ -1110,6 +1125,8 @@ async function discardDraft(draftId) {
     const nextTab = workspaceTabs[Math.min(index, workspaceTabs.length - 1)];
     if (nextTab) {
       showWorkspaceTab(nextTab);
+      // 和删除笔记同一条路：丢弃草稿后接着敲键盘，不能落在「丢弃草稿」按钮上
+      focusEditorAfterAutoSwitch();
     } else {
       activeWorkspaceTabKey = null;
       activeDraftId = null;
@@ -1122,6 +1139,46 @@ async function discardDraft(draftId) {
     renderWorkspaceTabs();
   }
 }
+// 删掉 / 丢弃正在编辑的这一篇之后，工作区会自动切到别的标签页（通常是那篇还没保存的）。
+// 但点完顶栏「删除」焦点还留在按钮上：用户接着敲键盘一个字都进不去，
+// 体感就是「删完之后有一段时间没法编辑」。切标签页不是用户点的，焦点得我们送回编辑器。
+function focusEditorAfterAutoSwitch() {
+  if (!markdownEditor || typeof markdownEditor.focus !== "function") {
+    return;
+  }
+  // 切过去的是 PDF / 资料时编辑器不在屏幕上，别抢焦点
+  if (activePdfId || activeResourceId) {
+    return;
+  }
+  if (!activeNoteId && !activeDraftId) {
+    return;
+  }
+  const targetTabKey = activeWorkspaceTabKey;
+  const focusOnce = () => {
+    // 这一帧里用户可能自己切走了 / 点进搜索框了，别把焦点抢回来
+    if (activeWorkspaceTabKey !== targetTabKey) {
+      return;
+    }
+    const focused = document.activeElement;
+    const focusIsIdle = !focused
+      || focused === document.body
+      || focused === deleteNoteButton;
+    if (!focusIsIdle) {
+      return;
+    }
+    markdownEditor.focus();
+  };
+  // 下一帧再聚焦：renderEditor 里的 restoreWorkspaceTabViewState 也用 rAF，
+  // 排在它后面才不会先滚到文首、再被拽回原来的位置（长笔记会闪一下）。
+  requestAnimationFrame(() => {
+    focusOnce();
+    // 刚关掉原生 confirm/alert 时窗口可能还没拿回系统焦点（document.hasFocus() 为 false），
+    // 这一下 focus() 不会让 CodeMirror 进入聚焦态。主进程把焦点还回来后补一次。
+    if (!document.hasFocus()) {
+      setTimeout(focusOnce, 180);
+    }
+  });
+}
 async function deleteActiveNote() {
   if (activeDraftId) {
     await discardDraft(activeDraftId);
@@ -1133,19 +1190,54 @@ async function deleteActiveNote() {
     return;
   }
 
-  await deleteNoteById(note.id);
+  await deleteNoteById(note.id, { restoreEditorFocus: true });
 }
-async function deleteNoteById(noteId) {
+// 删除 IPC 在主进程要 trash 文件、清孤儿图片，慢的时候能跑一两秒。
+// 这期间「删除」按钮还是可点的：连点会弹第二次确认，第二次主进程已经找不到这篇，
+// 直接抛「笔记不存在」变 popup。用集合把同一篇的在途删除挡住。
+const noteDeletingIds = new Set();
+async function deleteNoteById(noteId, { restoreEditorFocus = false } = {}) {
+  if (noteDeletingIds.has(noteId)) {
+    return;
+  }
   const note = notes.find((item) => item.id === noteId);
   if (!note) {
     return;
   }
 
-  const confirmed = confirm(`确定将「${note.title || "未命名笔记"}」移到回收站吗？`);
+  // 不用原生 confirm：它是系统模态，关掉之后窗口拿不回焦点，
+  // 紧接着「把光标送回编辑器」就会落空（用户体感：删完点不进去）。
+  const confirmed = await showAppConfirm({
+    title: "移到回收站",
+    message: `确定将「${note.title || "未命名笔记"}」移到回收站吗？`,
+    okText: "移到回收站",
+  });
   if (!confirmed) {
+    // 取消也算「确认框走完了」：顶栏这条路径要把焦点还给正文，
+    // 否则用户点完取消想接着写，还得再点一下编辑器（和删完点不进去是同一个观感）
+    if (restoreEditorFocus) {
+      focusEditorAfterAutoSwitch();
+    }
     return;
   }
 
+  noteDeletingIds.add(noteId);
+  // 顶栏这条路径：IPC 期间按钮置灰，用户能看出已经点过了
+  const lockDeleteButton = restoreEditorFocus && Boolean(deleteNoteButton);
+  if (lockDeleteButton) {
+    deleteNoteButton.disabled = true;
+  }
+  try {
+    await deleteNoteRecord(note, { restoreEditorFocus });
+  } finally {
+    noteDeletingIds.delete(noteId);
+    if (lockDeleteButton) {
+      // 删除后工作区可能已经空了，按钮该由空状态保持禁用
+      deleteNoteButton.disabled = !(getActiveNote() || activeDraftId);
+    }
+  }
+}
+async function deleteNoteRecord(note, { restoreEditorFocus } = {}) {
   if (note.id === activeNoteId) {
     const state = noteSaveStates.get(note.id);
     if (state) {
@@ -1154,7 +1246,11 @@ async function deleteNoteById(noteId) {
     }
   }
   const deletedTabKey = getWorkspaceTabKey("note", note.id);
-  notes = sortNotes(await window.noticeNote.deleteNote(note.id));
+  const wasActiveTab = activeWorkspaceTabKey === deletedTabKey;
+  const nextNotes = await window.noticeNote.deleteNote(note.id);
+  // 不能直接 notes = sortNotes(nextNotes)：那是磁盘版本，
+  // 会把其它 tab 里「编辑了但还没保存」的内容冲掉（新建 → 编辑 → 切走 → 删别的文件 → 回来就空了）
+  mergeNotesPreservingDirty(nextNotes);
   noteSaveStates.delete(note.id);
   removeNoteRecovery(note.id);
   workspaceTabs = workspaceTabs.filter((tab) => {
@@ -1164,6 +1260,12 @@ async function deleteNoteById(noteId) {
     activeWorkspaceTabKey = null;
   }
   reconcileWorkspaceTabs();
+  // 侧栏右键删除不抢焦点（用户还在侧栏操作），只有顶栏「删除」这条路径才把光标送回编辑器。
+  // 不能只看这次 reconcile 有没有切 tab：真正切走往往发生在更早的 notes:changed 广播里，
+  // 等 deleteNote 的 IPC 返回时已经没有可切的，reconcile 返回 false，焦点就永远送不回去。
+  if (restoreEditorFocus && wasActiveTab) {
+    focusEditorAfterAutoSwitch();
+  }
 }
 async function deleteResourceFile(fileId) {
   const file = resourceFiles.find((item) => item.id === fileId);
@@ -1171,7 +1273,11 @@ async function deleteResourceFile(fileId) {
     return;
   }
 
-  const confirmed = confirm(`确定将「${file.name}」移到回收站吗？`);
+  const confirmed = await showAppConfirm({
+    title: "移到回收站",
+    message: `确定将「${file.name}」移到回收站吗？`,
+    okText: "移到回收站",
+  });
   if (!confirmed) {
     return;
   }

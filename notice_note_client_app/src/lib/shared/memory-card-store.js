@@ -34,7 +34,7 @@
     isCardDue
   } = sm2;
   const { toLocalDateKey } = dateUtils;
-  const { collectCardTypes, hasCardType, normalizeTypeName } = memoryTypes;
+  const { collectCardTypes, matchesCardType, normalizeTypeName } = memoryTypes;
 
   const MEMORY_CARD_DIR_NAME = '.memory_card';
   const MEMORY_CARD_FILE_NAME = 'cards.json';
@@ -135,12 +135,18 @@
     const catalog = collectCardTypes(all);
     // 目录里没有的类型名一律视为「没筛」，否则界面会拿着 'redis' 去和 'Redis' 比，
     // 切换条上的选中态永远对不上。
+    // 树形控件会点父节点（'mysql.事务'），所以精确命中之后还要认一次前缀：
+    // 只要目录里存在以它开头的类型，就按整棵子树筛。
     const requested = normalizeTypeName(options && options.type);
-    const matched = requested
-      ? catalog.find((item) => item.name.toLowerCase() === requested.toLowerCase())
+    const requestedKey = requested.toLowerCase();
+    const exact = requested
+      ? catalog.find((item) => item.name.toLowerCase() === requestedKey)
       : null;
-    const type = matched ? matched.name : null;
-    const list = type ? all.filter((card) => hasCardType(card, type)) : all;
+    const hasDescendant = !exact && requested
+      ? catalog.some((item) => item.name.toLowerCase().startsWith(`${requestedKey}.`))
+      : false;
+    const type = exact ? exact.name : (hasDescendant ? requested : null);
+    const list = type ? all.filter((card) => matchesCardType(card, type)) : all;
     const queue = buildStudyQueue(list, settings, now);
     const toIds = (group) => group.map((card) => card.id);
     return {

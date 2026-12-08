@@ -93,6 +93,20 @@ const THEME_LIST = [
     avatar: "./assets/themes/nte_eloi.png",
   },
   {
+    id: "nte_clinsna",
+    name: "异环·可琳斯娜",
+    category: "gaming",
+    desc: "《异环》德沃夏克大小姐，奶油纸感与玫瑰红",
+    avatar: "",
+  },
+  {
+    id: "nte_clinsna_luxe",
+    name: "异环·粉爪千金",
+    category: "gaming",
+    desc: "《异环》可琳斯娜立绘版，金发红裙与鎏金纹章",
+    avatar: "./assets/themes/nte_clinsna.jpg",
+  },
+  {
     id: "crimson",
     name: "暗黑血色",
     category: "gaming",

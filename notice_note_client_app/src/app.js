@@ -1,11 +1,16 @@
 const contentPanel = document.querySelector('#contentPanel');
+// 笔记页顶部那条粘性工具条（同步/设置 + 搜索），滚动时要切成实底。
+const contentTools = document.querySelector('.content-tools');
 const importPackageButton = document.querySelector('#importPackageButton');
 const packageFileInput = document.querySelector('#packageFileInput');
 const syncButton = document.querySelector('#syncButton');
 const msettingsButton = document.querySelector('#msettingsButton');
 const searchInput = document.querySelector('#searchInput');
-const pathBar = document.querySelector('#pathBar');
-const statusText = document.querySelector('#statusText');
+// 顶部第一行：当前文件夹名（只展示）+ 同步 / 设置（进文件夹后收进「⋯」菜单）
+const viewTitle = document.querySelector('#viewTitle');
+const viewBackButton = document.querySelector('#viewBackButton');
+const viewMoreButton = document.querySelector('#viewMoreButton');
+const viewMoreMenu = document.querySelector('#viewMoreMenu');
 const noteList = document.querySelector('#noteList');
 const noteDetailPanel = document.querySelector('#noteDetailPanel');
 const noteBackButton = document.querySelector('#noteBackButton');
@@ -44,7 +49,6 @@ let library = null;
 let currentFolderId = null;
 let isApplyingNavigationState = false;
 let exitPromptExpiresAt = 0;
-let exitPromptTimer = null;
 let activeNote = null;
 // 从哪个 Tab 打开的笔记详情：日历 / 回顾里点文章，返回要回到原 Tab，而不是笔记列表。
 let noteOriginTab = 'notes';
@@ -66,6 +70,18 @@ exitPromptToast.className = 'exit-toast';
 exitPromptToast.setAttribute('role', 'status');
 exitPromptToast.setAttribute('aria-live', 'polite');
 document.body.append(exitPromptToast);
+
+// 顶部状态行已经拆掉（2026-12-04），读库 / 打开失败之类的反馈统一用底部浮条，
+// 「再按一次返回退出」也复用同一颗 toast。
+let toastTimer = null;
+function showToast(message, duration = 2400) {
+  exitPromptToast.textContent = message;
+  exitPromptToast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    exitPromptToast.classList.remove('show');
+  }, duration);
+}
 
 let imageLightboxPreviousFocus = null;
 let imageLightboxZoom = 1;
@@ -187,6 +203,8 @@ function showContentPanel() {
   }
   contentPanel.hidden = false;
   noteDetailPanel.hidden = true;
+  // 浏览器恢复滚动位置、从详情返回都可能直接落在半中间，补一次实底判断。
+  syncContentToolsSurface();
 }
 
 function showNoteDetailPanel() {
@@ -256,9 +274,18 @@ async function readMobilePackageManifest(file) {
   };
 }
 
+// 导入入口在设置面板里，进度和结果写设置里的 #msetImportStatus
+//（导入时用户正看着这块；顶部状态行 2026-12-04 已拆掉）。
+function setImportFeedback(message) {
+  const panelStatus = document.querySelector('#msetImportStatus');
+  if (panelStatus) {
+    panelStatus.textContent = message;
+  }
+}
+
 async function importMobilePackage(file) {
   importPackageButton.disabled = true;
-  statusText.textContent = '正在读取离线包...';
+  setImportFeedback('正在读取离线包...');
   try {
     const { snapshot, assetOffset } = await readMobilePackageManifest(file);
     // a) 在写任何东西之前完成整包预校验，拿到完整的资产写入计划。
@@ -273,7 +300,7 @@ async function importMobilePackage(file) {
 
     // b) 所有资产写入 + snapshot 写入 + 旧资产清理放进同一个跨 store 事务。
     //    任一步失败事务自动回滚，旧 snapshot 引用的附件不会被新包部分覆盖。
-    statusText.textContent = '正在写入离线包...';
+    setImportFeedback('正在写入离线包...');
     await NoticeNoteStore.runAssetTransaction({
       puts: plan.map((item) => ({
         key: item.source,
@@ -289,14 +316,17 @@ async function importMobilePackage(file) {
     searchInput.value = '';
     renderLibrary();
     NoticeNoteStore.notifyLibraryChanged();
+    // 导入完列表会重画，结果写回设置面板（用户就在那看着）
+    setImportFeedback('离线包导入完成');
   } catch (error) {
     const cachedSnapshot = await loadOfflineSnapshot().catch(() => null);
     if (cachedSnapshot) {
       library = cachedSnapshot;
       renderLibrary();
-      statusText.textContent = `${error.message} · 导入失败，已保留上次导入内容`;
+      setImportFeedback(`${error.message} · 导入失败，已保留上次导入内容`);
     } else {
       renderDisconnectedState(error.message);
+      setImportFeedback(`${error.message} · 导入失败`);
     }
     throw error;
   } finally {
@@ -357,12 +387,7 @@ function installNavigationHistory() {
 
 function showExitPrompt() {
   exitPromptExpiresAt = Date.now() + 1800;
-  exitPromptToast.textContent = '再按一次返回退出';
-  exitPromptToast.classList.add('show');
-  clearTimeout(exitPromptTimer);
-  exitPromptTimer = setTimeout(() => {
-    exitPromptToast.classList.remove('show');
-  }, 1800);
+  showToast('再按一次返回退出', 1800);
 }
 
 function leaveAppOrPage() {
@@ -426,7 +451,7 @@ function handleMobileSystemBack() {
   isHandlingSystemBack = true;
   Promise.resolve(performMobileSystemBack())
     .catch((error) => {
-      statusText.textContent = error.message || '返回操作失败';
+      showToast(error.message || '返回操作失败');
     })
     .finally(() => {
       isHandlingSystemBack = false;
@@ -530,7 +555,7 @@ function applyNavigationState(state) {
     currentFolderId = null;
     searchInput.value = '';
     loadLibrary().catch((error) => {
-      statusText.textContent = error.message || '读取本地文件失败';
+      showToast(error.message || '读取本地文件失败');
     });
     showExitPrompt();
     window.history.pushState(createListNavigationState(), document.title);
@@ -545,7 +570,7 @@ function applyNavigationState(state) {
       originTab: state.originTab || 'notes'
     }).catch((error) => {
       showContentPanel();
-      statusText.textContent = error.message || '读取本地文件失败';
+      showToast(error.message || '读取本地文件失败');
     }).finally(() => {
       isApplyingNavigationState = false;
     });
@@ -586,7 +611,7 @@ function applyNavigationState(state) {
   }
   currentFolderId = targetFolderId;
   loadLibrary().catch((error) => {
-    statusText.textContent = error.message || '读取本地文件失败';
+    showToast(error.message || '读取本地文件失败');
   }).finally(() => {
     isApplyingNavigationState = false;
   });
@@ -910,16 +935,6 @@ function isReviewBrowseFolder(folderId) {
   return false;
 }
 
-function getFolderPath(folderId) {
-  const path = [];
-  let current = getFolderById(folderId);
-  while (current) {
-    path.unshift(current);
-    current = current.parentId ? getFolderById(current.parentId) : null;
-  }
-  return path;
-}
-
 function getFolderCounts(folderId) {
   const folder = getFolderById(folderId);
   return {
@@ -932,55 +947,48 @@ function getCurrentFolderTitle() {
   return currentFolderId ? getFolderById(currentFolderId)?.name || '未知目录' : '全部笔记';
 }
 
-function renderPathBar() {
-  pathBar.innerHTML = '';
-  const backButton = document.createElement('button');
-  backButton.className = 'path-back';
-  backButton.type = 'button';
-  backButton.textContent = currentFolderId ? '← 返回' : '根目录';
-  backButton.disabled = !currentFolderId;
-  backButton.addEventListener('click', () => {
-    if (currentFolderId) {
-      navigateToParentFolder().finally(() => {
-        replaceNavigationState(createListNavigationState());
-      });
-    }
-  });
-
-  const breadcrumb = document.createElement('div');
-  breadcrumb.className = 'path-title';
-  const rootButton = document.createElement('button');
-  rootButton.className = 'path-crumb';
-  rootButton.type = 'button';
-  rootButton.textContent = '全部文件';
-  rootButton.addEventListener('click', () => {
-    openFolder(null, { pushHistory: false }).finally(() => {
-      replaceNavigationState(createListNavigationState());
-    });
-  });
-  breadcrumb.append(rootButton);
-
-  for (const folder of getFolderPath(currentFolderId)) {
-    const separator = document.createElement('span');
-    separator.className = 'path-separator';
-    separator.textContent = '/';
-    const folderButton = document.createElement('button');
-    folderButton.className = 'path-crumb';
-    folderButton.type = 'button';
-    folderButton.textContent = folder.name;
-    folderButton.addEventListener('click', () => {
-      openFolder(folder.id, { pushHistory: false }).then((opened) => {
-        if (opened) {
-          replaceNavigationState(createListNavigationState());
-        }
-      }).catch((error) => {
-        statusText.textContent = error.message || '读取本地文件失败';
-      });
-    });
-    breadcrumb.append(separator, folderButton);
+// 顶部第一行：根目录显示「全部笔记」+ 同步 / 设置；
+// 进了文件夹就只留居中的文件夹名 + 「⋯」菜单（同步 / 设置收进去）。
+// 面包屑整条已拆掉（2026-12-04 用户要求），退出文件夹走系统返回键。
+function renderViewHead() {
+  const inFolder = Boolean(currentFolderId);
+  contentTools?.classList.toggle('is-folder', inFolder);
+  if (viewTitle) {
+    viewTitle.textContent = getCurrentFolderTitle();
   }
+  if (viewMoreButton) {
+    viewMoreButton.hidden = !inFolder;
+    viewMoreButton.setAttribute('aria-expanded', String(inFolder && !viewMoreMenu?.hidden));
+  }
+  if (viewBackButton) {
+    viewBackButton.hidden = !inFolder;
+  }
+  if (syncButton) {
+    syncButton.hidden = inFolder;
+  }
+  if (msettingsButton) {
+    msettingsButton.hidden = inFolder;
+  }
+  if (!inFolder) {
+    closeViewMenu();
+  }
+}
 
-  pathBar.append(backButton, breadcrumb);
+function closeViewMenu() {
+  if (!viewMoreMenu || viewMoreMenu.hidden) {
+    return;
+  }
+  viewMoreMenu.hidden = true;
+  viewMoreButton?.setAttribute('aria-expanded', 'false');
+}
+
+function toggleViewMenu() {
+  if (!viewMoreMenu) {
+    return;
+  }
+  const nextOpen = viewMoreMenu.hidden;
+  viewMoreMenu.hidden = !nextOpen;
+  viewMoreButton?.setAttribute('aria-expanded', String(nextOpen));
 }
 
 function renderFolderCard(folder) {
@@ -1047,6 +1055,16 @@ function renderNoteCard(note, compact = false) {
   return button;
 }
 
+// 手机端能否在页面内预览：只认 mime，缺 mime 时按扩展名兜底（旧离线包没带 mimeType）。
+// 卡片文案和点击行为都走这里——PC 的 file.canOpen 是「电脑上能不能打开」，
+// 图片/PDF/Word/Excel 全是 true，拿它判断手机就会出现「点开能看、卡片写着暂不预览」。
+function canPreviewResourceOnMobile({ mimeType, name } = {}) {
+  if (isPreviewableResourceMime(mimeType)) {
+    return true;
+  }
+  return !mimeType && /\.(png|jpe?g|gif|webp|bmp)$/i.test(String(name || ''));
+}
+
 function renderResourceCard(file) {
   const button = document.createElement('button');
   button.className = 'note-card resource-card';
@@ -1056,6 +1074,9 @@ function renderResourceCard(file) {
   // 资源本身不带 mimeType，用 localAssetPath 关联到离线包 assets 里的同一份附件。
   const asset = (library.assets || []).find((item) => item.source === file.localAssetPath);
   button.dataset.resourceMime = asset?.mimeType || '';
+  const previewable = canPreviewResourceOnMobile({ mimeType: asset?.mimeType, name: file.name });
+  // 判定结果写进 dataset，点击时直接用，避免两处各算一次又算出两种答案
+  button.dataset.resourcePreview = previewable ? '1' : '';
 
   const title = document.createElement('h3');
   title.textContent = file.name;
@@ -1068,7 +1089,9 @@ function renderResourceCard(file) {
   meta.append(type, size);
   const preview = document.createElement('p');
   preview.className = 'note-preview';
-  preview.textContent = file.canOpen ? '文件已保存到手机本地，手机端暂不预览' : '文件已保存到手机本地';
+  preview.textContent = previewable
+    ? '文件已保存到手机本地，点击可预览'
+    : '文件已保存到手机本地，手机端暂不预览';
   button.append(title, meta, preview);
   return button;
 }
@@ -1080,17 +1103,17 @@ function renderEmptyState(message) {
   noteList.append(emptyState);
 }
 
-function renderDisconnectedState(message = '点右上角「同步」配对电脑，或「导入文件」选择离线包。') {
+function renderDisconnectedState(message = '点右上角「同步」配对电脑，或在「设置 → 离线包」里导入。') {
   library = null;
-  pathBar.innerHTML = '';
-  statusText.textContent = '手机本地还没有导入内容';
+  currentFolderId = null;
+  renderViewHead();
   noteList.innerHTML = '';
   renderEmptyState(message);
 }
 
 function renderLibrary() {
   if (!library) {
-    pathBar.innerHTML = '';
+    renderViewHead();
     noteList.innerHTML = '';
     return;
   }
@@ -1099,11 +1122,7 @@ function renderLibrary() {
   const notes = getFilteredNotes();
   const resources = getFilteredResources();
   const childFolders = keyword ? [] : getChildFolders(currentFolderId);
-  renderPathBar();
-  const syncTime = formatDateTime(library.app?.generatedAt);
-  statusText.textContent = keyword
-    ? `搜索到 ${notes.length + resources.length} 个本地文件 · 上次导入 ${syncTime}`
-    : `${getCurrentFolderTitle()} · 夹 ${childFolders.length} · 文件 ${notes.length + resources.length} · 上次导入 ${syncTime}`;
+  renderViewHead();
   noteList.innerHTML = '';
 
   for (const folder of childFolders) {
@@ -1196,11 +1215,28 @@ noteBackButton.addEventListener('click', () => {
   closeNoteDetail();
 });
 
+// 文件夹页左上角的返回：和系统返回键走同一条路径（navigateToParentFolder 用
+// pushHistory:false，所以这里要手动把历史栈的当前项替换成列表态）。
+viewBackButton?.addEventListener('click', () => {
+  if (!currentFolderId) {
+    return;
+  }
+  navigateToParentFolder()
+    .then((opened) => {
+      if (opened) {
+        replaceNavigationState(createListNavigationState());
+      }
+    })
+    .catch((error) => {
+      showToast(error.message || '返回操作失败');
+    });
+});
+
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     loadLibrary().catch((error) => {
-      statusText.textContent = error.message || '读取本地文件失败';
+      showToast(error.message || '读取本地文件失败');
     });
   }, 300);
 });
@@ -1213,7 +1249,7 @@ window.addEventListener('popstate', (event) => {
     : null;
   relockFoldersOnNavigate(targetFolderId)
     .catch((error) => {
-      statusText.textContent = error.message || '读取本地文件失败';
+      showToast(error.message || '读取本地文件失败');
     })
     .finally(() => {
       applyNavigationState(state);
@@ -1228,7 +1264,13 @@ function openResourceCard(resourceCard) {
     return;
   }
   // Android WebView 里打开新窗口的方式不可用：图片走页面内 lightbox，其余资源明确提示仅保存不预览。
-  if (isPreviewableResourceMime(resourceCard.dataset.resourceMime)) {
+  // 判定优先读卡片渲染时写好的 dataset，和文案保证同一答案；老卡片/其它入口再兜底算一次。
+  const previewable = resourceCard.dataset.resourcePreview === '1'
+    || canPreviewResourceOnMobile({
+      mimeType: resourceCard.dataset.resourceMime,
+      name: resourceCard.dataset.resourceName,
+    });
+  if (previewable) {
     openImageLightbox({
       src: url,
       currentSrc: url,
@@ -1243,7 +1285,7 @@ noteList.addEventListener('click', (event) => {
   const folderCard = event.target.closest('.folder-card');
   if (folderCard) {
     openFolder(folderCard.dataset.folderId).catch((error) => {
-      statusText.textContent = error.message || '读取本地文件失败';
+      showToast(error.message || '读取本地文件失败');
     });
     return;
   }
@@ -1260,7 +1302,7 @@ noteList.addEventListener('click', (event) => {
   }
 
   openNote(card.dataset.noteId).catch((error) => {
-    statusText.textContent = error.message || '读取本地文件失败';
+    showToast(error.message || '读取本地文件失败');
   });
 });
 
@@ -1351,6 +1393,26 @@ window.addEventListener('orientationchange', () => {
 document.addEventListener('focusin', () => setTimeout(syncKeyboardLayout, 120));
 document.addEventListener('focusout', () => setTimeout(syncKeyboardLayout, 180));
 
+// ---- 顶部工具条的实底时机 ----
+// 静止时保持透明，跟页面顶部的光斑连成一片；等它真的贴住视口顶再落实底。
+// 不这么做只有两种坏结果：一直半透明 → 卡片滑上来在搜索框里透出灰影；
+// 一直实底 → 静止状态下头顶多一条和页面渐变对不上的色带。
+let toolsSurfaceFrame = 0;
+
+function syncContentToolsSurface() {
+  toolsSurfaceFrame = 0;
+  if (!contentTools) return;
+  // 粘性元素贴住后 rect.top 恒为 0，用几何判断比维护阈值稳：转屏、切 Tab 都不用重算。
+  const stuck = !contentPanel.hidden && contentTools.getBoundingClientRect().top <= 0;
+  document.body.classList.toggle('is-tools-stuck', stuck);
+}
+
+window.addEventListener('scroll', () => {
+  if (toolsSurfaceFrame) return;
+  toolsSurfaceFrame = requestAnimationFrame(syncContentToolsSurface);
+}, { passive: true });
+window.addEventListener('resize', syncContentToolsSurface);
+
 // 同步客户端落库后广播：笔记 Tab 刷新列表（其他 Tab 各自监听同一事件）。
 window.addEventListener('nn-library-changed', () => {
   const next = NoticeNoteStore.getLibrary();
@@ -1362,6 +1424,24 @@ window.addEventListener('nn-library-changed', () => {
     renderLibrary();
   }
 });
+
+// ---- 原生 <dialog>：点外面的空白也能关 ----
+// 手机上只有右上角一个 X 太难点；点遮罩关掉是弹框的默认预期。
+// 不能用 target === dialog 判断：点弹框自己的内边距时 target 也是 dialog，
+// 会把「点边缘」误当「点外面」。用坐标判断落点是否真的在弹框盒子外。
+for (const dialog of document.querySelectorAll('dialog')) {
+  dialog.addEventListener('click', (event) => {
+    if (event.target !== dialog || !dialog.open) {
+      return;
+    }
+    const rect = dialog.getBoundingClientRect();
+    const outside = event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom;
+    if (outside) {
+      dialog.close();
+    }
+  });
+}
 
 loadLibrary().catch((error) => {
   showContentPanel();

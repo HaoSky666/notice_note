@@ -41,7 +41,14 @@ const NoticeNoteTabs = (() => {
     if (!TAB_NAMES.includes(name)) {
       return;
     }
+    // 记忆 Tab：每次点进来都重新取题。上一题已经评过（停在结果面）就翻篇，
+    // 否则切走再回来还是刚才那条结果，看着像没刷新。
+    if (name === 'memory') {
+      memEnterTab();
+    }
     activeTab = name;
+    // 切 Tab 时把「⋯」菜单收掉，免得回来还挂在半空
+    closeViewMenu();
     // app.js 的 showContentPanel() 读这个标记：后台刷新不能把笔记列表顶到别的 Tab 前面
     document.body.dataset.activeTab = name;
     syncPanelVisibility();
@@ -99,10 +106,8 @@ const NoticeNoteTabs = (() => {
     const fromCalendar = Boolean(options.fromCalendar);
     switchTab('notes');
     openNote(noteId, { originTab, originCalendar: fromCalendar }).catch((error) => {
-      const statusText = document.querySelector('#statusText');
-      if (statusText) {
-        statusText.textContent = error.message || '读取本地文件失败';
-      }
+      // 顶部状态行已拆掉，错误统一走底部浮条（app.js 的 showToast）
+      showToast(error.message || '读取本地文件失败');
     });
   }
 
@@ -111,14 +116,46 @@ const NoticeNoteTabs = (() => {
     document.querySelectorAll('#tabBar .tab-item').forEach((button) => {
       button.addEventListener('click', () => switchTab(button.dataset.tab));
     });
-    document.querySelector('#syncButton')?.addEventListener('click', () => {
+    // 同步：已配对就直接同步，没配对跳到设置里填 IP / 配对码
+    const runSyncAction = () => {
       if (NoticeNoteStore.getConnection()) {
         msetRunSync();
       } else {
         msetOpen();
       }
-    });
+    };
+    document.querySelector('#syncButton')?.addEventListener('click', runSyncAction);
     document.querySelector('#msettingsButton')?.addEventListener('click', msetOpen);
+
+    // 文件夹页右上角的「⋯」：同步 / 设置两个入口
+    const viewMoreButton = document.querySelector('#viewMoreButton');
+    const viewMoreMenu = document.querySelector('#viewMoreMenu');
+    viewMoreButton?.addEventListener('click', (event) => {
+      // 不然冒泡到 document 的外部点击监听，刚展开就收起
+      event.stopPropagation();
+      toggleViewMenu();
+    });
+    viewMoreMenu?.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-view-action]');
+      if (!item) {
+        return;
+      }
+      closeViewMenu();
+      if (item.dataset.viewAction === 'sync') {
+        runSyncAction();
+      } else if (item.dataset.viewAction === 'settings') {
+        msetOpen();
+      }
+    });
+    document.addEventListener('click', (event) => {
+      if (!viewMoreMenu || viewMoreMenu.hidden) {
+        return;
+      }
+      if (viewMoreMenu.contains(event.target) || event.target === viewMoreButton) {
+        return;
+      }
+      closeViewMenu();
+    });
     // 同步/导入落库后刷新当前非笔记 Tab
     window.addEventListener('nn-library-changed', () => {
       if (activeTab !== 'notes') {

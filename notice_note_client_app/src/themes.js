@@ -1,5 +1,6 @@
 // 手机端界面主题（经典脚本，全局 NoticeNoteThemes）。
-// 主题清单与 PC renderer/themes.js 的「极简日常」同 id、同配色，方便两端以后对照。
+// 主题清单与 PC renderer/themes.js 的「极简日常」同 id、同配色，方便两端以后对照；
+// 末尾的「异环·可琳斯娜」取自 PC 同名 gaming 主题（nte_clinsna），手机端补上角色配色。
 // 主题属性挂在 <html data-theme>，变量定义在 html[data-theme] 块里，body 及后代继承；
 // themes.js 放在 <head> 加载，首屏就是对的颜色，不会先白一下再切。
 const NoticeNoteThemes = (() => {
@@ -43,6 +44,20 @@ const NoticeNoteThemes = (() => {
       desc: '近黑底色，夜间阅读更安静',
       swatch: ['#1b1b1c', '#232325', '#f9fafb'],
     },
+    {
+      id: 'nte_clinsna',
+      name: '异环·可琳斯娜',
+      desc: '奶油纸感与玫瑰红，鎏金点缀',
+      swatch: ['#fbf2e8', '#fffdfa', '#b8455e'],
+    },
+    {
+      id: 'nte_clinsna_luxe',
+      name: '异环·粉爪千金',
+      desc: '可琳立绘满屏，鎏金玫瑰',
+      swatch: ['#fdf7f0', '#fffdf9', '#a8264a'],
+      // 立绘主题在设置卡片上直接放头像，和纯配色主题区分开
+      avatar: './assets/themes/clinsna_official_portrait.webp',
+    },
   ];
   const THEME_IDS = THEMES.map((theme) => theme.id);
 
@@ -73,9 +88,13 @@ const NoticeNoteThemes = (() => {
     container.innerHTML = THEMES.map((theme) => {
       const isCurrent = theme.id === current;
       const chips = theme.swatch.map((color) => `<i style="background:${color}"></i>`).join('');
+      // 有头像的主题用立绘圆头像占位，纯配色主题仍用三色色块
+      const lead = theme.avatar
+        ? `<span class="mtheme-avatar" aria-hidden="true" style="background-image:url('${theme.avatar}')"></span>`
+        : `<span class="mtheme-swatch" aria-hidden="true">${chips}</span>`;
       return `
         <button class="mtheme-card${isCurrent ? ' is-current' : ''}" type="button" data-mtheme-id="${theme.id}" aria-pressed="${isCurrent}">
-          <span class="mtheme-swatch" aria-hidden="true">${chips}</span>
+          ${lead}
           <span class="mtheme-info">
             <strong>${theme.name}</strong>
             <small>${theme.desc}</small>

@@ -270,6 +270,29 @@ function applyTitleBarOverlay(payload) {
   return true;
 }
 
+// 原生 confirm/alert 关掉后 webContents 拿不回系统焦点，需要主进程主动还回去，
+// 否则 document.hasFocus() 为 false、CodeMirror 永远处于「未聚焦」状态（不画光标）。
+// 注意时序：confirm() 返回时模态窗口还没真正销毁，这时 focus() 会被它吞掉，
+// 所以立刻试一次之后还要隔一拍补一次（实测 120ms 够，留到 320ms 兜底）。
+function refocusMainWindow() {
+  const apply = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
+    }
+    mainWindow.focus();
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.focus();
+    }
+  };
+  apply();
+  setTimeout(apply, 120);
+  setTimeout(apply, 320);
+  return true;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180,
@@ -4082,6 +4105,7 @@ app.whenReady().then(async () => {
     clipboard,
     shell,
     applyTitleBarOverlay,
+    refocusMainWindow,
     nativeImage: require('electron').nativeImage,
     fs,
     path,

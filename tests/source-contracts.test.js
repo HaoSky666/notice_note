@@ -557,9 +557,15 @@ test('记忆卡类型：多类型落盘、按类型学习、筛选由主进程�
 
   // 快照按类型筛选，目录与 allTotal 始终基于全部卡片
   assert.match(store, /options && options\.type/);
-  assert.match(store, /const list = type \? all\.filter\(\(card\) => hasCardType\(card, type\)\) : all;/);
+  assert.match(store, /all\.filter\(\(card\) => matchesCardType\(card, type\)\)/);
   assert.match(store, /types: catalog,/);
   assert.match(store, /allTotal: all\.length/);
+
+  // 树形筛选：父级类型（mysql.事务）要能筛整棵子树，类型树由扁平目录折出来
+  assert.match(types, /function matchesCardType\(card, type\)/);
+  assert.match(types, /function buildTypeTree\(catalog\)/);
+  assert.match(store, /hasDescendant/);
+  assert.match(store, /startsWith\(`\$\{requestedKey\}\.`\)/);
 
   // 筛选放主进程：切库广播走的也是同一份口径
   assert.match(main, /let memoryTypeFilter = null;/);
@@ -573,6 +579,12 @@ test('记忆卡类型：多类型落盘、按类型学习、筛选由主进程�
   assert.match(index, /id="memoryTypeInput"/);
   assert.match(memory, /async function setMemoryTypeFilter\(typeName\)/);
   assert.match(memory, /window\.noticeNote\.filterMemoryCards\(\{ type: typeName \|\| null \}\)/);
+
+  // 类型越来越多，筛选条收成树形弹层：点父节点筛整棵子树，点箭头只展开
+  assert.match(memory, /function createMemoryTypeRow\(node\)/);
+  assert.match(memory, /window\.NoticeNoteMemoryTypes\?\.buildTypeTree\(catalog\)/);
+  assert.match(memory, /memoryTypeTreeExpanded\.add\(memoryTypeKey\(/);
+  assert.match(memory, /aria-haspopup", "tree"/);
   assert.match(memory, /const types = \[\.\.\.memoryEditorTypes\];/);
   assert.match(memory, /updateMemoryCard\(\{ id: memoryEditingCardId, front, back, mnemonic, types \}\)/);
 });
@@ -611,6 +623,21 @@ test('记忆卡界面配色跟主题走，不写死暖色 --nn-* 令牌', () => 
   assert.ok(stageRule, '找不到 .memory-card-stage 规则');
   assert.doesNotMatch(stageRule[0], /min-height/);
   assert.match(stageRule[0], /max-height/);
+});
+
+test('记忆视图不画滚动条，只留滚动能力', () => {
+  const css = pc('styles.css');
+
+  // 2026-12-08：用户圈掉了学习页右侧那两根浅色竖条（卡片内 .memory-card-body
+  // 和页面级 .memory-study-body 各一条），要求全部隐藏。
+  assert.match(
+    css,
+    /\.memory-view,\s*\n\.memory-study-body,\s*\n\.memory-card-body\s*\{[^}]*scrollbar-width:\s*none/,
+    '三个滚动容器都不画指示器（Firefox / Chromium 121+）'
+  );
+  assert.match(css, /\.memory-view::-webkit-scrollbar,[\s\S]{0,60}\{[^}]*display:\s*none/, 'WebKit 伪元素也要藏');
+  assert.match(css, /\.memory-view \{[\s\S]{0,200}overflow:\s*auto/, '只藏指示器，滚动能力要保留');
+  assert.match(css, /\.memory-study-body \{[\s\S]{0,240}overflow:\s*auto/, '学习区仍可滚动');
 });
 
 test('记忆卡长答案靠 margin:auto 居中，不会被信息行盖住', () => {
@@ -715,7 +742,8 @@ test('作答必须发生在看不见答案的时候：输入框只在问题面',
   for (const fn of ['openMemoryView', 'selectMemoryCard', 'goToNextMemoryCard']) {
     assert.match(
       memory,
-      new RegExp(`function ${fn}\\([^)]*\\)[\\s\\S]{0,700}focusMemoryAnswerInput\\(\\);`),
+      // 窗口放到 1000：openMemoryView 里要先把「队列外的旧卡」换成第一张，逻辑本身占位
+      new RegExp(`function ${fn}\\([^)]*\\)[\\s\\S]{0,1000}focusMemoryAnswerInput\\(\\);`),
       `${fn} 之后要把光标送回作答框`
     );
   }
@@ -985,7 +1013,7 @@ test('手机端提醒不再是独立 Tab：日历改成日记页里的浮层', (
   assert.match(review, /addEventListener\('click', calOpen\)/, '按钮要打开浮层');
 });
 
-test('手机端界面主题：6 套极简主题与 PC 同 id，颜色只能走令牌', () => {
+test('手机端界面主题：极简主题与 PC 同 id，角色主题可追加，颜色只能走令牌', () => {
   const html = app('index.html');
   // 主题脚本必须在 head 里先跑，否则首屏会先渲染默认纸色再跳
   assert.match(html, /<head>[\s\S]*?themes\.js/, 'themes.js 要在 head 里引入');
@@ -996,14 +1024,19 @@ test('手机端界面主题：6 套极简主题与 PC 同 id，颜色只能走�
   assert.match(themes, /document\.documentElement\.dataset\.theme/, '主题挂 <html data-theme>');
   assert.doesNotMatch(themes, /document\.body\.dataset\.theme/, '不要挂 body，html 上才能让 :root 背景一起换');
 
-  // 与 PC renderer/themes.js 的 minimal 分类逐个对齐，PC 加主题时这里会提醒补
+  // 与 PC renderer/themes.js 的 minimal 分类逐个对齐，PC 加主题时这里会提醒补；
+  // 极简 6 套之后允许追加 PC 里已存在的角色主题（如 nte_clinsna），但不许手机端自造 id。
   const pcThemes = pc('renderer/themes.js');
   const pcMinimal = [...pcThemes.matchAll(/id:\s*"([a-z_]+)",\s*name:\s*"[^"]+",\s*category:\s*"minimal"/g)].map((m) => m[1]);
+  const pcAllIds = [...pcThemes.matchAll(/id:\s*"([a-z_]+)"/g)].map((m) => m[1]);
   const appIds = [...themes.matchAll(/id:\s*'([a-z_]+)'/g)].map((m) => m[1]);
-  assert.deepEqual(appIds, pcMinimal, '手机端主题 id 要与 PC 极简日常一致');
+  assert.deepEqual(appIds.slice(0, pcMinimal.length), pcMinimal, '手机端极简主题要与 PC 同 id');
+  for (const id of appIds.slice(pcMinimal.length)) {
+    assert.ok(pcAllIds.includes(id), `追加主题 ${id} 必须先在 PC 主题清单里存在`);
+  }
 
   const css = app('styles.css');
-  for (const id of pcMinimal) {
+  for (const id of appIds) {
     assert.match(css, new RegExp(`html\\[data-theme="${id}"\\]\\s*\\{`), `缺 ${id} 主题变量块`);
   }
 
@@ -1016,12 +1049,214 @@ test('手机端界面主题：6 套极简主题与 PC 同 id，颜色只能走�
   assert.doesNotMatch(withoutTokens, /#2f241b/i, '组件样式里还有硬编码的墨色');
 
   // 组件颜色必须引用令牌（抽查几个改动过的位置）
-  assert.match(css, /\.content-tools\s*\{[\s\S]{0,260}background: var\(--paper-veil\)/);
+  assert.match(css, /\.content-tools\s*\{[\s\S]{0,520}background: var\(--bg\)/);
   assert.match(css, /\.msettings-field input\s*\{[\s\S]{0,200}background: var\(--surface-input\)/);
   assert.match(css, /\.msettings-dialog::backdrop\s*\{\s*background: var\(--overlay\)/);
 
   // 设置面板要真的渲染主题列表
   assert.match(app('msettings.js'), /NoticeNoteThemes\.renderPicker\(msetThemeList\)/);
+});
+
+test('记忆 Tab 每次进来重新取题：不留上一题结果，也不重做电脑已复习的卡', () => {
+  const memory = app('memory.js');
+  const tabs = app('tabs.js');
+
+  // 2026-12-04：电脑上复习过的卡同步过来后，会话还攥着旧卡，界面上又出了一遍同一道题。
+  assert.match(memory, /function memCardScheduleKey\(/, '要有调度指纹');
+  assert.match(memory, /memCardScheduleKey\(card\) !== memCardScheduleKey\(session\.preCard\)/, '调度变了要认出来');
+  assert.match(memory, /function memDropStaleSession\(/, '要有会话失效检查');
+  assert.match(memory, /memDropStaleSession\(\);\s*if \(!memSession\)/, '取题前先丢弃失效会话');
+  // 自己刚评过分时卡一定变了，别把结果面也一起丢掉
+  assert.match(memory, /!session\.ratedOnce && memCardScheduleKey/, '评过分的会话不参与比对');
+
+  // 停在结果面时切走再点记忆，应该直接出下一题
+  assert.match(memory, /function memEnterTab\(/, '要有进入 Tab 的钩子');
+  assert.match(memory, /if \(memSession\?\.ratedOnce\) \{\s*memSession = null;/, '已结算的会话要清掉');
+  assert.match(tabs, /name === 'memory'[\s\S]{0,80}memEnterTab\(\)/, '切到记忆 Tab 时要调用');
+});
+
+test('手机端笔记页顶部粘性条：静止透明、贴住落实底、滚动不拖帧', () => {
+  const css = app('styles.css');
+  const tools = css.match(/\.content-tools\s*\{([^}]*)\}/);
+  assert.ok(tools, '要有 .content-tools 样式');
+  const toolsBody = tools[1];
+  assert.match(toolsBody, /position:\s*sticky/, '顶部工具条要粘住');
+  // 2026-12-04：以前 top 留 10px 缝 + 半透明渐变，卡片从缝里探出来、还透过搜索框显灰影
+  assert.match(toolsBody, /top:\s*0;/, '贴视口顶，不能留缝');
+  assert.match(toolsBody, /background:\s*transparent/, '静止时透明，跟页面顶部的光斑连成一片');
+  assert.doesNotMatch(toolsBody, /backdrop-filter\s*:/, '粘性条上别再挂模糊，滚动每帧都要重算');
+
+  // 贴住视口顶之后才铺实底：卡片这时正好开始从下面滑上来
+  const stuck = css.match(/body\.is-tools-stuck \.content-tools\s*\{([^}]*)\}/);
+  assert.ok(stuck, '要有贴住后的实底样式');
+  assert.match(stuck[1], /background:\s*var\(--bg\)/, '贴住后必须是实底，否则卡片透出灰影');
+  assert.match(app('app.js'), /is-tools-stuck/, '滚动时要切这个状态');
+
+  // 列表里十几张卡各挂一层 16px backdrop-filter，等于每帧十几块 GPU 模糊，手机上手感发飘
+  const cards = css.match(/\.card,[\s\S]{0,160}?\.note-card\s*\{([^}]*)\}/);
+  assert.ok(cards, '要有卡片基础样式');
+  assert.doesNotMatch(cards[1], /backdrop-filter\s*:/, '卡片不要再挂 backdrop-filter');
+});
+
+test('手机端记忆卡类型筛选是树形控件，不再平铺 chip', () => {
+  const memory = app('memory.js');
+  const css = app('styles.css');
+
+  // 类型名本身就是 '领域.主题.层级'，chip 平铺会随卡片增长铺满好几行（2026-12-04 改成树）。
+  assert.match(memory, /NoticeNoteMemoryTypes\?\.buildTypeTree\(/, '层级要用共享的 buildTypeTree，别自己拆点号');
+  assert.match(memory, /setAttribute\('role', 'tree'\)/, '树容器要有 role=tree');
+  assert.match(memory, /setAttribute\('role', 'treeitem'\)/, '节点要有 role=treeitem');
+  assert.doesNotMatch(memory, /mem-type-chip/, '旧的平铺 chip 要拆掉');
+  assert.match(memory, /memRenderTypeBar/, '展开/收起走类型条的局部重绘');
+
+  assert.match(css, /\.mem-type-tree\s*\{/, '要有树容器样式');
+  assert.match(css, /\.mem-type-tree\s*\{[^}]*position:\s*absolute/, '树要悬浮，占文档流会把下面的学习卡顶下去');
+  assert.match(css, /\.mem-type-row\s*\{/, '要有树行样式');
+  assert.doesNotMatch(css, /\.mem-type-chip\s*\{/, 'chip 样式要删掉，避免残留');
+});
+
+test('手机端记忆卡列表：长题不许把面板撑宽、右侧日期不能被裁', () => {
+  const css = app('styles.css');
+
+  // 2026-12-04：某条长题把 .mem-card-row 的 min-content 顶到 410px，
+  // 整块面板跟着变宽（统计第 4 格、类型条一起被推出视口，日期只剩「6」）。
+  const panel = css.match(/\.tab-panel\s*\{([^}]*)\}/);
+  assert.ok(panel, '要有 .tab-panel 样式');
+  assert.match(panel[1], /grid-template-columns:\s*minmax\(0,\s*1fr\)/, 'Tab 面板的单列轨道要能收缩，别用 max-content');
+
+  const list = css.match(/\.mem-card-list\s*\{([^}]*)\}/);
+  assert.ok(list, '要有卡片列表样式');
+  assert.match(list[1], /min-width:\s*0/, '列表作为网格项要允许收缩');
+
+  const row = css.match(/\.mem-card-row\s*\{([^}]*)\}/);
+  assert.ok(row, '要有卡片行样式');
+  assert.match(row[1], /min-width:\s*0/, '按钮行要允许收缩，否则整句题目会把行撑宽');
+
+  // 长题给两行，别再用 nowrap 一刀切
+  const front = css.match(/\.mem-card-front\s*\{([^}]*)\}/);
+  assert.ok(front, '要有卡面文字样式');
+  assert.match(front[1], /-webkit-line-clamp:\s*2/, '长题最多两行');
+  assert.doesNotMatch(front[1], /white-space:\s*nowrap/, '不要单行 nowrap，长题会被截断');
+});
+
+test('手机端不画滚动条，手指滚动不需要拖动条', () => {
+  const css = app('styles.css');
+  // 2026-12-04：用户截图圈掉了右侧竖条和底部横条，要求去掉
+  assert.match(css, /\*\s*\{[^}]*scrollbar-width:\s*none/, '全局隐藏滚动条（Firefox / Chromium 121+）');
+  assert.match(css, /\*::-webkit-scrollbar\s*\{[^}]*display:\s*none/, 'WebKit 内核用伪元素隐藏');
+});
+
+test('手机端原生弹框点遮罩空白可关，点内部不误关', () => {
+  const appJs = app('app.js');
+  // 2026-12-04：用户要求弹框点中间空白也能关，不必非点右上角 X
+  assert.match(appJs, /querySelectorAll\('dialog'\)/, '要给所有原生 dialog 挂钩子');
+  assert.match(appJs, /event\.target !== dialog/, '只处理落在弹框自身（遮罩）上的点击');
+  assert.match(appJs, /getBoundingClientRect\(\)/, '要用坐标判断是否真的在盒子外');
+  assert.match(appJs, /dialog\.close\(\)/, '点外面要能关掉');
+});
+
+test('手机端顶部两行：文件夹名 + 操作在上、搜索框独占一行；状态行与面包屑都删掉', () => {
+  const html = app('index.html');
+  const appJs = app('app.js');
+  const css = app('styles.css');
+
+  // 2026-12-04 二改：用户要「文件夹(只展示) 同步 设置」+ 下面一行搜索框，
+  // 并删掉「全部笔记 · 夹 6 · 文件 1 · 上次同步 …」状态行和整条面包屑。
+  assert.doesNotMatch(html, /id="statusText"/, '顶部状态行删掉');
+  assert.doesNotMatch(appJs, /statusText/, 'app.js 里不许再引用状态行');
+  assert.doesNotMatch(html, /id="pathBar"/, '面包屑整条删掉');
+  assert.doesNotMatch(appJs, /pathBar|renderPathBar/, '面包屑渲染也要拆干净');
+
+  const toolsStart = html.indexOf('class="content-tools"');
+  const headIndex = html.indexOf('class="view-head"', toolsStart);
+  const searchIndex = html.indexOf('class="search-box"', toolsStart);
+  assert.ok(toolsStart > -1 && headIndex > toolsStart && searchIndex > headIndex, '先标题行、再搜索框');
+
+  const head = html.slice(headIndex, searchIndex);
+  assert.match(head, /id="viewTitle"/, '第一行要展示当前文件夹名');
+  assert.match(head, /id="syncButton"/, '根目录下「同步」在第一行');
+  assert.match(head, /id="msettingsButton"/, '根目录下「设置」在第一行');
+  assert.match(head, /id="viewMoreButton"/, '进文件夹后要有一个「⋯」');
+  const menu = head.slice(head.indexOf('id="viewMoreMenu"'));
+  assert.match(menu, /data-view-action="sync"/, '「⋯」菜单里要有同步');
+  assert.match(menu, /data-view-action="settings"/, '「⋯」菜单里要有设置');
+
+  // 左右内边距变量不能丢：写死 -16px 时 360px 屏会多 8px 横向滚动
+  assert.match(css, /\.app-shell\s*\{[^}]*--shell-pad-x:\s*16px/);
+  assert.match(css, /@media \(max-width: 480px\)[\s\S]{0,120}--shell-pad-x:\s*12px/);
+  const tools = css.match(/\.content-tools\s*\{([^}]*)\}/);
+  assert.ok(tools, '要有 .content-tools 样式');
+  assert.match(tools[1], /flex-direction:\s*column/, '两行要竖排，别回到一行');
+  assert.match(tools[1], /margin:\s*0 calc\(var\(--shell-pad-x/, '负边距要用变量，不能写死');
+  assert.doesNotMatch(tools[1], /margin:\s*0 -16px/, '别再写死 -16px');
+
+  // 进文件夹后：标题居中、同步/设置收进菜单
+  assert.match(css, /\.content-tools\.is-folder \.view-title\s*\{[^}]*text-align:\s*center/, '标题要居中');
+  assert.match(appJs, /contentTools\?\.classList\.toggle\('is-folder'/, '渲染时要切 is-folder');
+  assert.match(appJs, /syncButton\.hidden = inFolder/, '文件夹页把「同步」收起来');
+  assert.match(appJs, /viewMoreButton\.hidden = !inFolder/, '根目录不显示「⋯」');
+});
+
+test('手机端笔记页不再有品牌标题，导入文件入口在设置面板里', () => {
+  const html = app('index.html');
+
+  // 2026-12-04：用户要求去掉 NOTICE NOTE 标题，把导入文件从工具条挪进设置。
+  assert.doesNotMatch(html, /<h1[\s>]/, '笔记页不要再放品牌标题');
+  const headStart = html.indexOf('class="view-head"');
+  const headEnd = html.indexOf('</div>', html.indexOf('id="viewActions"', headStart));
+  const head = html.slice(headStart, headEnd);
+  assert.doesNotMatch(head, /importPackageButton/, '导入文件不再放在笔记页工具条');
+
+  const dialogStart = html.indexOf('id="msettingsDialog"');
+  const importButton = html.indexOf('id="importPackageButton"');
+  const fileInput = html.indexOf('id="packageFileInput"');
+  assert.ok(importButton > dialogStart, '导入文件按钮要在设置面板内');
+  assert.ok(fileInput > dialogStart, '离线包文件选择框要跟按钮一起进设置');
+  assert.match(html, /id="msetImportStatus"/, '设置里要能看到导入进度和结果');
+  // app.js 仍在顶部按 id 取这两个元素，挪位置后不能改 id
+  assert.match(app('app.js'), /importPackageButton\.addEventListener/);
+  assert.match(app('app.js'), /setImportFeedback/);
+});
+
+test('手机端搜索框独占一行、撑满整宽，不再和按钮抢宽度', () => {
+  const css = app('styles.css');
+
+  // 2026-12-04 二改：搜索框回到第二行整宽（一行时只剩 250px，占位文字得缩到 13px）
+  const box = css.match(/\.search-box\s*\{([^}]*)\}/);
+  assert.ok(box, '要有 .search-box 样式');
+  assert.match(box[1], /width:\s*100%/, '搜索框占满整宽');
+  assert.match(box[1], /min-width:\s*0/, '仍要允许收缩，防止 input 默认最小宽度顶出视口');
+  assert.match(box[1], /padding:\s*5px 12px/, '上下留白保持 5px，别回到 10px 的胖条');
+  assert.doesNotMatch(box[1], /flex:\s*1 1 auto/, '不再跟按钮分一行，不需要吃剩余宽度');
+
+  // 整宽之后占位文字不用再缩成 13px
+  assert.doesNotMatch(css, /\.search-box input::placeholder\s*\{[^}]*font-size:\s*13px/, '占位文字回到正常字号');
+
+  // 旧的单行工具条结构已经拆掉
+  assert.doesNotMatch(css, /\.mobile-toolbar\s*\{/, '旧的 .mobile-toolbar 样式要删掉');
+  assert.doesNotMatch(css, /\.toolbar-actions\s*\{/, '旧的 .toolbar-actions 样式要删掉');
+  assert.doesNotMatch(css, /\.status-text\s*\{/, '状态行样式要删掉');
+  assert.doesNotMatch(css, /\.path-bar\s*\{/, '面包屑样式要删掉');
+});
+
+test('手机端「⋯」菜单：点开有同步/设置，点外面收起', () => {
+  const tabs = app('tabs.js');
+  const appJs = app('app.js');
+  const css = app('styles.css');
+
+  assert.match(tabs, /viewMoreButton\?\.addEventListener/, '「⋯」要能点');
+  assert.match(tabs, /event\.stopPropagation\(\)/, '点「⋯」不能冒泡到外部点击监听，否则刚开就收');
+  assert.match(tabs, /data-view-action/, '菜单项要按 data-view-action 分发');
+  assert.match(tabs, /toggleViewMenu\(\)/, '开合走同一个函数');
+
+  assert.match(appJs, /function toggleViewMenu\(\)/, '要有开合函数');
+  assert.match(appJs, /function closeViewMenu\(\)/, '要有收起函数');
+  assert.match(appJs, /viewMoreButton\?\.setAttribute\('aria-expanded'/, '开合状态要同步 aria-expanded');
+
+  const menu = css.match(/\.view-more-menu\s*\{([^}]*)\}/);
+  assert.ok(menu, '要有菜单样式');
+  assert.match(menu[1], /position:\s*absolute/, '菜单要悬浮，别把列表顶下去');
+  assert.match(css, /\.view-actions \[hidden\]\s*\{\s*display:\s*none/, 'display:grid 会盖掉 [hidden]，要显式关掉');
 });
 
 test('手机端键盘弹出时底部 Tab 要让位，不能顶在键盘上沿', () => {
@@ -1048,6 +1283,37 @@ test('手机端键盘弹出时底部 Tab 要让位，不能顶在键盘上沿', 
     /body\.is-keyboard-open \.app-shell\s*\{\s*padding-bottom: 16px;/,
     'Tab 藏了要把 84px 下边距收掉，否则键盘上方多一条空白',
   );
+});
+
+test('手机端底部 Tab 按实际数量均分，不写死列数', () => {
+  const css = app('styles.css');
+  const html = app('index.html');
+
+  // 写死 repeat(4, 1fr) 而只剩 3 个按钮时，最后一列空着，整组挤在左 3/4：
+  // 图标间距一眼看出不等（2026-12-02 用户报「排布不均匀」）。
+  assert.doesNotMatch(css, /\.tab-bar\s*\{[^}]*grid-template-columns:\s*repeat\(/, 'Tab 栅格不能写死列数');
+  assert.match(css, /\.tab-bar\s*\{[^}]*grid-auto-flow: column;/, '要按子项数自动排');
+  assert.match(css, /\.tab-bar\s*\{[^}]*grid-auto-columns: 1fr;/, '每列等宽');
+
+  const start = html.indexOf('<nav id="tabBar"');
+  const bar = html.slice(start, html.indexOf('</nav>', start));
+  assert.equal((bar.match(/class="tab-item/g) || []).length, 3, '目前是笔记 / 日记 / 记忆三个 Tab');
+});
+
+test('PC 记忆页：进视图时队列外的当前卡要换掉', () => {
+  const memory = pc('renderer/memory.js');
+  const start = memory.indexOf('async function openMemoryView()');
+  const end = memory.indexOf('function closeMemoryView()');
+  assert.ok(start > -1 && end > start, '要有 openMemoryView');
+  const body = memory.slice(start, end);
+
+  // 2026-12-04：手机上复习过再同步、或评分后间隔推到几天后，卡已经不在本轮队列里，
+  // 但卡片本身还在库中。旧逻辑只判断「卡还在不在」，于是点记忆仍停在那张
+  // 右上角写着「队列外」的旧题上，用户看到的就是「明明复习过还显示这道」。
+  assert.match(body, /getMemoryQueueIds\(\)/, '进视图要拿本轮队列');
+  assert.match(body, /!queueIds\.includes\(memoryCurrentCardId\)/, '当前卡不在队列里就要换');
+  assert.match(body, /queueIds\.length > 0/, '队列空时保留当前卡，别跌进「还没有记忆卡」空态');
+  assert.match(body, /memoryCurrentCardId = queueIds\[0\]/, '换成本轮第一张');
 });
 
 test('PC 作答框：Enter 只换行，提交只走按钮', () => {
@@ -1139,6 +1405,22 @@ test('记忆卡 AI 判定：背面有误/不全时给替换答案，只提示不
   );
 });
 
+test('PC 设置弹窗：不画滚动条，点遮罩空白也能关', () => {
+  const css = pc('styles.css');
+  const boot = pc('renderer/boot.js');
+
+  // 2026-12-04：用户圈掉了设置面板右侧那条系统灰滚动条
+  assert.match(css, /#settingsMainView,[\s\S]{0,40}\.theme-picker-body\s*\{[^}]*scrollbar-width:\s*none/, '设置主视图 / 主题工坊不画滚动条');
+  assert.match(css, /#settingsMainView::-webkit-scrollbar,[\s\S]{0,80}?\{[^}]*display:\s*none/, 'WebKit 伪元素也要藏');
+  assert.match(css, /\.theme-picker-body::-webkit-scrollbar\s*\{[^}]*display:\s*none/, '主题工坊同样不画');
+  assert.match(css, /#settingsMainView\s*\{[^}]*overflow-y:\s*auto/, '只藏指示器，滚动能力要保留');
+
+  // 点弹窗外空白关：target + 坐标双重判断，避免点弹窗边缘时误关
+  assert.match(boot, /settingsDialog\.addEventListener\("click"/, '设置弹窗要监听点击');
+  assert.match(boot, /event\.target !== settingsDialog/, '只处理落在遮罩上的点击');
+  assert.match(boot, /getBoundingClientRect\(\)/, '用坐标排除弹窗自身的内边距');
+});
+
 test('PC 标题栏：收缩按钮在自绘标题栏里，覆盖层高度与样式表一致', () => {
   const html = pc('index.html');
   const main = pc('main.js');
@@ -1180,4 +1462,233 @@ test('PC 标题栏：收缩按钮在自绘标题栏里，覆盖层高度与样�
   assert.match(pc('renderer/themes.js'), /setTitleBarTheme\(\{ color, symbolColor \}\)/);
   assert.match(pc('preload.js'), /setTitleBarTheme: \(payload\) => ipcRenderer\.invoke\('window:titlebar-theme', payload\)/);
   assert.match(pc('ipc/window.js'), /ipcMain\.handle\('window:titlebar-theme'/);
+});
+
+test('手机端笔记详情顶栏只有一颗 35px 胶囊，返回按钮吃满整条', () => {
+  const css = app('styles.css');
+
+  // 2026-12-04：详情顶栏原来是 8px 内边距 + 内部按钮自己的 35px，撑出 51px，
+  // 现在整条就是那颗胶囊，和列表页当年的返回胶囊同高。
+  const bar = css.match(/\.note-page-bar\s*\{([^}]*)\}/);
+  assert.ok(bar, '要有 .note-page-bar 样式');
+  assert.match(bar[1], /height:\s*35px/, '详情顶栏高度定死 35px');
+  assert.doesNotMatch(bar[1], /padding:\s*8px;/, '别再用 8px 内边距把整条撑高');
+
+  const inner = css.match(/\.note-page-bar \.path-back\s*\{([^}]*)\}/);
+  assert.ok(inner, '详情页的返回按钮要有单独覆盖');
+  assert.match(inner[1], /background:\s*transparent/, '整条就是胶囊，里面不再套第二层底色');
+  assert.match(inner[1], /align-self:\s*stretch/, '按钮要撑满整条，别把点击区挤成一行字高');
+  assert.match(inner[1], /padding:\s*0 0 0 14px/, '左内边距挪到按钮上，点胶囊左沿也能返回');
+
+  // 列表页已无返回条 / 面包屑，详情页顶部也不用再为空出工具条而下移
+  const page = css.match(/^\.note-page\s*\{([^}]*)\}/m);
+  assert.ok(page, '要有 .note-page 样式');
+  assert.doesNotMatch(page[1], /padding-top/, '面包屑拆掉后详情页不用再空一行出来');
+});
+
+test('手机端文件夹页左上角有返回，坐标和详情页那颗一致', () => {
+  const html = app('index.html');
+
+  // 2026-12-04：面包屑拆掉后文件夹页没有返回入口，用户要求在左上角补一颗，
+  // 位置要和详情页的「← 返回」对齐——点笔记返回，同一根手指原地再点就是文件夹返回。
+  const head = html.match(/<div class="view-head">([\s\S]*?)<label class="search-box">/);
+  assert.ok(head, '要有第一行 .view-head');
+  const backIndex = head[1].indexOf('id="viewBackButton"');
+  const titleIndex = head[1].indexOf('id="viewTitle"');
+  const moreIndex = head[1].indexOf('id="viewMoreButton"');
+  assert.ok(backIndex > -1, '文件夹页第一行要有返回按钮');
+  assert.ok(backIndex < titleIndex && titleIndex < moreIndex, '顺序是 返回 / 标题 / ⋯，返回在最左');
+  assert.match(head[1], /id="viewBackButton"[^>]*hidden/, '根目录默认不显示返回');
+
+  const css = app('styles.css');
+
+  // 详情页 .note-page-bar 是内容流第一块，top = app-shell 的 padding-top（浏览器 32px）。
+  // 这里 padding-top 只要还是 10px，同一颗返回就比详情页低 10px，连点两次手指要往上挪。
+  const tools = css.match(/\.content-tools\s*\{([^}]*)\}/);
+  assert.ok(tools, '要有 .content-tools 样式');
+  assert.match(tools[1], /padding:\s*0 var\(--shell-pad-x/, '顶部不再叠内边距，返回按钮才和详情页同 y');
+  assert.doesNotMatch(tools[1], /max\(10px/, '别把 10px 顶部内边距加回来');
+
+  // 绝对定位在行首：三个元素并排 flex 会把居中的标题挤偏
+  const back = css.match(/\.content-tools\.is-folder \.view-back\s*\{([^}]*)\}/);
+  assert.ok(back, '文件夹页的返回按钮要有定位样式');
+  assert.match(back[1], /position:\s*absolute/, '返回按钮脱离 flex，标题才能真居中');
+  assert.match(back[1], /left:\s*0/, '返回贴在行首，左边缘和详情页那颗对齐');
+  assert.match(back[1], /top:\s*50%/, '垂直居中');
+  assert.match(back[1], /translateY\(-50%\)/, '用位移居中，别写死像素');
+  assert.match(css, /\.view-back\[hidden\]\s*\{[^}]*display:\s*none/, '绝对定位会盖掉 hidden，要显式关掉');
+
+  // 尺寸复用 .path-back 的 35px 胶囊，和详情页那颗同高
+  const listBack = css.match(/^\s*\.path-back\s*\{([^}]*)\}/m);
+  assert.ok(listBack, '要有 .path-back 样式');
+  assert.match(listBack[1], /padding:\s*7px 11px/, '35px 由 7px 上下内边距撑出来，和详情页对得上');
+
+  const appJs = app('app.js');
+  assert.match(appJs, /viewBackButton\.hidden = !inFolder/, '只在文件夹页显示返回');
+  assert.match(appJs, /viewBackButton\?\.addEventListener\('click'[\s\S]{0,320}navigateToParentFolder\(\)/, '点了要走返回上一级');
+});
+
+test('手机端资源卡文案和点击行为用同一套可预览判定', () => {
+  const appJs = app('app.js');
+
+  // 2026-12-04：图片点开能看，卡片却写「手机端暂不预览」。
+  // 原因是文案读 PC 的 file.canOpen（「电脑上能不能打开」，图片/PDF/Word 全 true），
+  // 而点击走的是 isPreviewableResourceMime。两套判定必须合成一个函数。
+  assert.ok(
+    /function canPreviewResourceOnMobile\(/.test(appJs),
+    '要有一个手机端可预览判定函数，卡片文案和点击共用',
+  );
+  assert.match(
+    appJs,
+    /function canPreviewResourceOnMobile\([\s\S]{0,320}isPreviewableResourceMime\(mimeType\)/,
+    '判定以 mime 为准',
+  );
+  assert.match(
+    appJs,
+    /return !mimeType && \/[^\n]*png[^\n]*\/i\.test/,
+    '老离线包没带 mimeType 时按扩展名兜底，否则图片会既点不开又被写「暂不预览」',
+  );
+
+  // 文案不能再拿 file.canOpen 说事
+  const card = appJs.match(/function renderResourceCard\(file\) \{[\s\S]*?\n\}/);
+  assert.ok(card, '要有 renderResourceCard');
+  assert.doesNotMatch(card[0], /file\.canOpen/, '别再拿 PC 的 canOpen 判断手机能不能预览');
+  assert.match(card[0], /canPreviewResourceOnMobile\(\{ mimeType: asset\?\.mimeType, name: file\.name \}\)/, '文案按 mime 判定');
+  assert.match(card[0], /dataset\.resourcePreview = previewable \? '1' : ''/, '判定结果写进 dataset，点击时直接用');
+  assert.match(card[0], /点击可预览/, '能预览的卡片要告诉用户能点开');
+
+  // 点击侧优先读 dataset，老卡片再兜底算一次
+  const open = appJs.match(/function openResourceCard\(resourceCard\) \{[\s\S]*?\n\}/);
+  assert.ok(open, '要有 openResourceCard');
+  assert.match(open[0], /resourceCard\.dataset\.resourcePreview === '1'/, '点击优先用卡片算好的判定');
+  assert.match(open[0], /canPreviewResourceOnMobile\(\{[\s\S]{0,120}resourceCard\.dataset\.resourceMime/, '兜底走同一个函数');
+});
+
+test('PC 删除笔记不能拿磁盘版本覆盖其它标签页的未保存编辑', () => {
+  const editor = pc('renderer/editor.js');
+
+  // 2026-12-04 用户复现：新建 → 编辑不保存 → 打开另一个文件 → 删掉它 →
+  // 回到新建那篇，没保存的文本没了。根因是 deleteNoteById 直接
+  // notes = sortNotes(await window.noticeNote.deleteNote(id))——主进程返回的是磁盘版本。
+  assert.ok(
+    /function mergeNotesPreservingDirty\(/.test(editor),
+    '要有「保留未保存内容」的合并函数',
+  );
+
+  // 2026-12-04：deleteNoteById 拆成「入口（确认 + 在途去重）」+ deleteNoteRecord（真正改状态），
+  // 契约要连着两段一起看。
+  const del = editor.match(
+    /async function deleteNoteById\(noteId[^)]*\)[\s\S]*?async function deleteResourceFile\(/,
+  );
+  assert.ok(del, '要有 deleteNoteById');
+  assert.doesNotMatch(
+    del[0],
+    /notes = sortNotes\(await window\.noticeNote\.deleteNote/,
+    '别直接拿磁盘版本覆盖 notes，会把别的标签页未落盘的编辑冲掉',
+  );
+  assert.match(del[0], /mergeNotesPreservingDirty\(nextNotes\)/, '删除后要走同一个合并');
+
+  // notes:changed 广播（后台同步/外部改动）也要复用，两处口径保持一致
+  const incoming = editor.match(/function mergeIncomingNotes\(nextNotes\)[\s\S]*?\n\}/);
+  assert.ok(incoming, '要有 mergeIncomingNotes');
+  assert.match(incoming[0], /mergeNotesPreservingDirty\(nextNotes\)/, '广播合并复用同一个函数');
+
+  // 脏笔记的 title/content 必须取本地版本，只让主进程返回的其它字段覆盖
+  const merge = editor.match(/function mergeNotesPreservingDirty\(nextNotes\)[\s\S]*?\n\}/);
+  assert.ok(merge, '合并函数要有实现');
+  assert.match(merge[0], /saveState\?\.dirty \|\| saveState\?\.inflight/, '按 dirty / inflight 判定是否保留本地内容');
+  assert.match(merge[0], /content: existing\.content/, '保留本地正文');
+});
+
+test('PC 删除 / 丢弃当前这篇后把焦点送回编辑器，不然接着打字全落空', () => {
+  const editor = pc('renderer/editor.js');
+
+  // 2026-12-04 用户报「删完之后有一段时间没法编辑」：顶栏「删除」点下去焦点留在按钮上，
+  // 工作区自动切回那篇没保存的笔记后，键盘输入仍然进不去，必须再点一下正文才行。
+  const helper = editor.match(/function focusEditorAfterAutoSwitch\(\)[\s\S]*?\n\}/);
+  assert.ok(helper, '要有「自动切换后聚焦编辑器」的兜底');
+  assert.match(helper[0], /if \(activePdfId \|\| activeResourceId\)/, '切过去是 PDF / 资料时编辑器不在屏幕上，别抢焦点');
+  assert.match(helper[0], /focused === deleteNoteButton/, '只有焦点还停在删除按钮 / 空白处才抢，用户点了别处就别抢');
+  assert.match(helper[0], /requestAnimationFrame/, '下一帧再聚焦，别和恢复滚动位置抢帧');
+  assert.match(helper[0], /activeWorkspaceTabKey !== targetTabKey/, '这一帧里用户自己切走了就别抢回来');
+  assert.match(helper[0], /markdownEditor\.focus\(\)/, '最终要真的把焦点给编辑器');
+
+  // 侧栏右键删除不抢焦点：用户还在侧栏操作，抢过去反而碍事
+  assert.match(editor, /deleteNoteById\(note\.id, \{ restoreEditorFocus: true \}\)/, '顶栏删除要显式请求恢复焦点');
+  const del = editor.match(
+    /async function deleteNoteById\(noteId[^)]*\)[\s\S]*?async function deleteResourceFile\(/,
+  );
+  assert.ok(del, '要有 deleteNoteById');
+  assert.match(del[0], /restoreEditorFocus && wasActiveTab/, '删的不是当前这篇就不该抢焦点');
+  // 2026-12-04 实测：真正切走发生在更早的 notes:changed 广播里，
+  // 等 deleteNote 的 IPC 返回时已经没得切，reconcile 返回 false，焦点永远送不回去。
+  assert.doesNotMatch(del[0], /switchedToOtherTab/, '别拿这次 reconcile 有没有切标签页当前提');
+  assert.match(del[0], /focusEditorAfterAutoSwitch\(\)/, '顶栏删除后要把焦点送回编辑器');
+
+  // 丢弃草稿是同一个坑：焦点落在「丢弃草稿」按钮上
+  const draft = editor.match(/async function discardDraft\(draftId\)[\s\S]*?\n\}/);
+  assert.ok(draft, '要有 discardDraft');
+  assert.match(draft[0], /showWorkspaceTab\(nextTab\);[\s\S]{0,160}focusEditorAfterAutoSwitch\(\)/, '丢弃草稿后也要把焦点送回编辑器');
+});
+
+test('PC 原生 confirm/alert 关掉后要把窗口焦点要回来，否则光标画不出来', () => {
+  // 2026-12-04 实测：Electron 的 window.confirm 是模态窗口，关掉之后
+  // document.hasFocus() 一直是 false，CodeMirror 的 view.hasFocus 也是 false
+  // → 不画光标、看着像「点不出光标，要过一会儿才行」。渲染层 window.focus() 实测无效，
+  // 必须主进程 BrowserWindow.focus() + webContents.focus()。
+  const dom = pc('renderer/dom.js');
+  assert.match(dom, /window\.confirm = \(message\)/, '要统一包装原生 confirm');
+  assert.match(dom, /window\.alert = \(message\)/, 'alert 是同一个坑，一起包装');
+  assert.match(dom, /refocusWindow\?\.\(\)/, '关掉对话框后要请主进程还焦点');
+  assert.match(dom, /finally \{\s*refocus\(\);/, '确认/取消/异常都要还焦点');
+
+  const win = pc('ipc/window.js');
+  assert.match(win, /ipcMain\.on\('window:refocus'/, '要有 window:refocus 通道');
+  assert.match(win, /ctx\.refocusMainWindow\(\)/, '通道里走主进程的焦点恢复');
+
+  const main = pc('main.js');
+  const refocus = main.match(/function refocusMainWindow\(\)[\s\S]*?\n\}/);
+  assert.ok(refocus, '主进程要有 refocusMainWindow');
+  assert.match(refocus[0], /mainWindow\.focus\(\)/, '先激活窗口');
+  assert.match(refocus[0], /webContents\.focus\(\)/, '再把焦点交给页面（只有窗口激活不够）');
+
+  const preload = pc('preload.js');
+  assert.match(preload, /refocusWindow: \(\) => ipcRenderer\.send\('window:refocus'\)/, 'preload 要暴露 refocusWindow');
+});
+
+test('PC 删除类确认走页面内对话框，不再用原生 confirm', () => {
+  // 2026-12-04 二修：上一版靠主进程 window:refocus 抢焦点，但那条通道要重启主进程才生效，
+  // 而三次重试（0/120/320ms）在慢机器上可能全落在模态销毁之前，用户还是「删完点不进去」。
+  // 删除笔记紧接着就要把光标送回编辑器，不该赌时机——确认框换成页面内 <dialog>，
+  // 整条焦点链留在渲染进程里，完全不碰系统焦点。
+  const editor = pc('renderer/editor.js');
+  const del = editor.match(/async function deleteNoteById\(noteId[^)]*\)[\s\S]*?\n\}/);
+  assert.ok(del, '要有 deleteNoteById');
+  assert.match(del[0], /await showAppConfirm\(/, '删除确认要走页面内对话框');
+  assert.match(del[0], /if \(!confirmed\) \{[\s\S]{0,220}focusEditorAfterAutoSwitch\(\);/, '点取消也要把焦点还给正文，不然还得再点一下编辑器');
+
+  // 同一个坑：删除资源 / 丢弃草稿 / 删图片 / 删记忆卡 / 删文件夹 / 清文件夹密码
+  for (const file of ['renderer/editor.js', 'renderer/boot.js', 'renderer/memory.js', 'renderer/sidebar.js']) {
+    const bare = pc(file).replace(/\/\/[^\n]*/g, '');
+    assert.doesNotMatch(bare, /[^.\w]confirm\(/, `${file} 里不该再出现原生 confirm`);
+  }
+
+  const html = pc('index.html');
+  assert.match(html, /id="appConfirmDialog"/, '要有页面内确认框');
+  assert.match(html, /id="appConfirmOkButton"/, '要有确定按钮');
+  assert.match(html, /id="appConfirmCancelButton"/, '要有取消按钮');
+
+  const dom = pc('renderer/dom.js');
+  assert.match(dom, /function showAppConfirm\(/, '要有 showAppConfirm');
+  assert.match(dom, /appConfirmDialog\.showModal\(\)/, '必须用 showModal，遮罩和 Esc 才走浏览器原生行为');
+  assert.match(dom, /appConfirmCancelButton\?\.focus\(\)/, '焦点默认落在取消：删除不可逆，连着敲回车不该直接删掉');
+  // 上一张没结算就再弹，必须先把上一个 Promise 结掉，否则它永远挂着
+  assert.match(dom, /resolveAppConfirm\(false\);\s*if \(appConfirmTitle\)/, '重复调用要先把上一次按取消结算');
+
+  const boot = pc('renderer/boot.js');
+  assert.match(boot, /appConfirmOkButton\?\.addEventListener\("click", \(\) => resolveAppConfirm\(true\)\)/, '确定要 resolve true');
+  assert.match(boot, /appConfirmDialog\?\.addEventListener\("cancel"/, 'Esc 要能取消');
+  // 点遮罩空白关闭：内边距上的点击 target 也是 dialog，只能按坐标判断
+  assert.match(boot, /appConfirmDialog\?\.addEventListener\("click"/, '点遮罩空白要能关');
+  assert.match(boot, /event\.clientX >= rect\.left/, '用坐标判断落点，别用 target === dialog');
 });

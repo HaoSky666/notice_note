@@ -4,34 +4,55 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Notice Note Mobile</title>
-  <link rel="stylesheet" href="./styles.css?v=21">
+  <link rel="stylesheet" href="./styles.css?v=40">
   <!-- 主题要在首屏前套上 <html data-theme>，否则会先白/先米一下再切 -->
-  <script src="./themes.js?v=1"></script>
+  <script src="./themes.js?v=2"></script>
 </head>
 <body>
   <main class="app-shell">
     <section id="contentPanel">
+      <!-- 顶部两行：第一行文件夹名 + 操作，第二行搜索框。
+           进入文件夹后标题居中、右侧两个按钮收进「⋯」菜单（同步 / 设置）。 -->
       <div class="content-tools">
-        <div class="mobile-toolbar">
-          <div>
-            <h1>Notice Note</h1>
-          </div>
-          <div class="toolbar-actions">
+        <div class="view-head">
+          <!-- 文件夹页左上角的返回，坐标和详情页那颗「← 返回」完全一致：
+               从文件夹进笔记、再返回，同一根手指原地连点两次。 -->
+          <button id="viewBackButton" class="path-back view-back" type="button" hidden>← 返回</button>
+          <p id="viewTitle" class="view-title">全部笔记</p>
+          <div id="viewActions" class="view-actions">
             <button id="syncButton" class="refresh-button" type="button">同步</button>
-            <button id="importPackageButton" class="refresh-button" type="button">导入文件</button>
             <button id="msettingsButton" class="refresh-button" type="button" aria-label="设置">设置</button>
-            <input id="packageFileInput" type="file" accept=".notice-note-mobile,application/octet-stream" hidden>
+            <button id="viewMoreButton" class="refresh-button view-more" type="button" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" hidden>⋯</button>
+            <div id="viewMoreMenu" class="view-more-menu" role="menu" hidden>
+              <button type="button" role="menuitem" data-view-action="sync">同步</button>
+              <button type="button" role="menuitem" data-view-action="settings">设置</button>
+            </div>
           </div>
         </div>
         <label class="search-box">
           <span aria-hidden="true">⌕</span>
-          <input id="searchInput" type="search" placeholder="标题、正文预览、文件夹">
+          <input id="searchInput" type="search" placeholder="标题、正文、文件夹">
         </label>
       </div>
 
-      <nav id="pathBar" class="path-bar" aria-label="当前位置"></nav>
-      <div id="statusText" class="status-text">正在读取本地文件...</div>
       <div id="noteList" class="note-list"></div>
+
+      <!-- 「异环·粉爪千金」主题的立绘墙：其他主题下 display:none，图片不请求。
+           横向滑动看全部 11 张（8 张 AI 立绘 + 3 张官方立绘）。 -->
+      <div class="clinsna-wall" aria-hidden="true">
+        <div class="clinsna-wall-track">
+          <img src="./assets/themes/clinsna_official_figure.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_rose.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_tea.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_parasol.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_reach.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_sleepy.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_back.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_watch.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_armchair.webp" alt="" loading="lazy">
+          <img src="./assets/themes/clinsna_official_avatar.webp" alt="" loading="lazy">
+        </div>
+      </div>
     </section>
 
     <section id="noteDetailPanel" class="note-page" hidden>
@@ -97,6 +118,16 @@
         <button id="msetSyncButton" class="primary-action" type="button">立即同步</button>
         <button id="msetUnpairButton" class="secondary-action" type="button" hidden>断开配对</button>
       </div>
+    </section>
+
+    <section class="msettings-section">
+      <h3>离线包</h3>
+      <p class="msettings-status">选电脑导出的 .notice-note-mobile 文件导入；会覆盖手机当前的内容。</p>
+      <div class="msettings-actions">
+        <button id="importPackageButton" class="primary-action" type="button">导入文件</button>
+      </div>
+      <p id="msetImportStatus" class="msettings-status" role="status"></p>
+      <input id="packageFileInput" type="file" accept=".notice-note-mobile,application/octet-stream" hidden>
     </section>
 
     <section class="msettings-section">
@@ -167,11 +198,11 @@
   <script src="./lib/sync-plan.js?v=1"></script>
   <script src="./store.js?v=1"></script>
   <script src="./sync-client.js?v=1"></script>
-  <script src="./app.js?v=17"></script>
+  <script src="./app.js?v=24"></script>
   <script src="./calendar.js?v=6"></script>
   <script src="./review.js?v=3"></script>
-  <script src="./memory.js?v=2"></script>
-  <script src="./msettings.js?v=2"></script>
-  <script src="./tabs.js?v=4"></script>
+  <script src="./memory.js?v=5"></script>
+  <script src="./msettings.js?v=3"></script>
+  <script src="./tabs.js?v=6"></script>
 </body>
 </html>
