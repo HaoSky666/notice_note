@@ -6,6 +6,10 @@
 
 ```text
 notice_note_client_pc/   Windows 桌面客户端（Electron 主进程 + 经典脚本渲染层）
+  src/main.js            主进程入口与接线（窗口、事件、IPC 上下文）
+  src/lib/               可单测的领域模块（资料库扫描、文件夹权限、手机快照、
+                         同步服务、天级提醒、落盘、SM-2 等）
+  src/ipc/               IPC 传输层，只做参数转发
 notice_note_client_app/  Android 客户端及 Capacitor 原生工程
 scripts/                 构建辅助、静态检查
 tests/                   node:test 单元与契约测试
@@ -23,6 +27,7 @@ npm run build:pc       # Windows 安装包
 npm run build:app      # Android APK
 npm test               # 单元 / 契约测试
 npm run lint           # 语法检查 + 静态检查
+npm run check:libs     # 手机端共享库是否跟上了 PC 源头
 ```
 
 源码改动只有 `npm run start:pc` 能直接看到；要让安装版生效必须重新 `build:pc`。
@@ -52,7 +57,7 @@ npm run lint           # 语法检查 + 静态检查
 - **密码保护目录**里的未保存笔记不写恢复日志，草稿正文也不写 localStorage（只保留草稿条目，重启后提示需重新输入）。退出时会明确提示这类内容无法恢复；请记得手动保存。
 - 密码保护只是**应用内访问控制**：磁盘上的笔记文件、`folders.json` 和手机离线包都是明文。设置密码时需要二次确认；忘记密码可关闭应用后编辑 `.notice-note/folders.json`，删除对应文件夹的 `passwordHash` / `passwordSalt`。
 - `{{ ... }}` 糊住只是 PC 编辑器的**视觉遮挡**（点击展开），不是加密；手机端同样渲染成点击展开的遮挡块，但内容仍在离线包里。
-- 远程图片由主进程下载时做了协议/私网 DNS/重定向/大小/类型校验；Markdown 里的 `https://` 图片**默认不会自动请求第三方**，编辑器显示占位按钮，点击后才加载。应用已限制新窗口与页面导航，并设置了 CSP。CSP 放行 `'unsafe-eval'` 是 PDF.js worker 编译所必需，打包后 Electron 不再显示相关安全警告。
+- 远程图片由主进程下载时做了协议/私网 DNS/重定向/大小/类型校验；Markdown 里的 `https://` 图片**默认不会自动请求第三方**，编辑器显示占位按钮，点击后才加载。应用已限制新窗口与页面导航，并设置了 CSP：`script-src` 只放行同源脚本，`style-src` 只放行同源样式（主题统一挂 `data-theme` 属性，内联样式已外移到 CSS）。CSP 放行 `'unsafe-eval'` 是 PDF.js worker 编译所必需，打包后 Electron 不再显示相关安全警告。
 - 大文件预览：PDF 超过 40 页时画布与文本层都按可视区域建立，打开全文搜索时自动补齐剩余页；Excel 超过 20MB 会拒绝应用内预览并提示外部打开，解析期间每 100 行让出一次事件循环，避免主进程被独占。**已知限制**：ExcelJS 的 `readFile()` 解析阶段仍无法中断，接近 20MB 的工作簿会让主进程卡顿数秒，界面会先显示「正在解析工作簿」提示。
 
 ## 存储位置
@@ -68,10 +73,12 @@ notes/.notice-note/folders.json             文件夹结构与密码哈希
 notes/.memory_card/cards.json               记忆卡与 SM-2 调度状态
 notes/.memory_card/settings.json            记忆卡的 SM-2 参数
 notes/.memory_card/answers.json             作答历史（AI 判定的原文、档位与理由）
-userData/config.json          提醒、回顾历史、存储路径等设置（含 AI 判定的端点与 Key）
+userData/config.json          提醒、回顾历史、存储路径等设置（AI/语音的 Key 加密后落盘）
 ```
 
 元数据、配置损坏时会先尝试 `.bak` 备份；两者都坏则把损坏文件另存为 `.corrupt-<时间戳>` 并用空值重建，应用照常启动，正文仍从磁盘扫描。
+
+配置里的 `apiKey` 以 `enc:v1:<base64>` 保存，由 Electron `safeStorage` 加解密（Windows DPAPI / macOS Keychain / Linux libsecret）。平台没有可用密钥环时退回明文，用户下次仍能看到自己的 Key；旧的明文配置在第一次保存时自动升级成密文。
 
 ## 记忆卡（SM-2 间隔重复）
 
@@ -86,6 +93,7 @@ userData/config.json          提醒、回顾历史、存储路径等设置（�
 - 每张卡可以挂多个**类型**（相当于 Anki 的 tag）。编辑器里输入类型名回车即可新建，也可以点「已有类型」里现成的；类型目录由卡片的 `types` 汇总，不需要单独维护一份。
 - 类型筛选是**精确匹配**，不做前缀聚合。想让标签自带层级就用点分命名，例如 `微服务.熔断限流降级.细节`、`mysql.索引.地图`，类型条上每个按钮对应一格，一眼能看出是哪个域、哪块知识、什么粒度。缺点是它不会自动生成「只看 `微服务.*`」这类父级入口。
 - 学习页统计下面一排是类型切换条（`全部` + 各类型，带张数）。选中某个类型后，侧边栏列表、学习队列、统计都只算这个类型；在某个类型下点「新建卡片」会自动预填该类型。
+- 侧边栏列表按「今日待学 / 稍后复习 / 新卡」分组：今日待学是当前学习队列（学习中 → 到期 → 今日额度内新卡）；稍后复习按到期时间从近到远排；今日限额之外的新卡收在「新卡」里。后两组默认折叠，展开状态记在 `localStorage`（`notice-note:memory-sidebar-collapsed`）。每张卡是「最多两行标题 + 状态圆点 + 类型 + 右对齐到期时间（到点显示强调色「现在」）」，按类型筛选时不重复显示类型。记忆视图下顶部搜索框可用，按正面 / 背面 / 助记 / 类型搜卡片。
 - 每天新卡上限按**当前筛选范围**算，和 Anki 的牌组日限额一个道理：按类型学时每个类型各有自己的额度。筛选状态只存在内存里，重启应用回到「全部」。
 - 每天新卡默认上限 20（Anki 的牌组日限额），可在「算法参数」里改。学习中的卡按分钟级到期时间回来，不受这个上限影响。
 - 落盘格式为 `{ "version": 1, "cards": [...] }`，每张卡保存 `front / back / mnemonic / types / state / step / interval / ease / dueAt / reps / lapses / introducedAt`。文件损坏时走 `.bak` → 空值重建，不阻塞启动。
@@ -97,13 +105,29 @@ userData/config.json          提醒、回顾历史、存储路径等设置（�
 - 每张新卡自动把光标放进作答框，整条流程不用动鼠标。空格在 AI 模式下是把光标送进作答框，不是翻答案。
 - 模型的判据写在 `lib/ai-judge.js` 的 system prompt 里。关键一条：**只复述标准答案、没有补充任何新信息，判「良好」而不是「简单」**——否则 easy 会泛滥，间隔被拉长到该忘的时候才发现。
 - 评分的依据是**机制是否覆盖**，不是数值是否背对：背面里的 `50%`、`1s`、`20 次`、`70~80%` 这类参数都是可配置示例，标为「举例」「示例」或写在括号里的一律不作为得分点；只报数值不说机制才算没掌握。
-- 端点是 OpenAI Chat Completions 兼容协议，配置在「设置 → 记忆卡 AI 判定」：`API 地址 / API Key / 模型名`。Key 存在 `userData/config.json`，不进笔记库，也不会进 git。
-- 千帆的 deepseek 系列默认开推理，`reasoning_tokens` 会吃光 `max_tokens` 导致 `content` 为空。请求里带 `thinking: { type: "disabled" }` 关掉它；换到不认这个参数的端点时会自动去掉并重试一次。
+- 端点是 OpenAI Chat Completions 兼容协议，配置在「设置 → 记忆卡 AI 判定」：`API 地址 / API Key / 模型名`。默认打中国移动移动云（cmecloud）的 CMT 网关，`API 地址` 填完整 endpoint（默认就是 `https://moma.cmecloud.cn/cmt/v1/chat/completions`），`模型名` 填 `DeepSeek-V4.1-Flash`。Key 存在 `userData/config.json` 且经 `safeStorage` 加密（见上），不进笔记库，也不会进 git。
+- 移动云的 DeepSeek 默认开推理，`reasoning_tokens` 会吃光 `max_tokens` 导致 `content` 为空（实测同一条请求 1.9 秒 vs 关掉后 0.2 秒）。请求里带 `thinking: { type: "disabled" }` 关掉它；换到不认这个参数的端点时会自动去掉并重试一次。
 - 判定失败（没配 Key、断网、超时、回复看不懂）一律退回手动四档，并在判定结果条上写明失败原因。断网也能正常复习；此时答案已翻开、不给重试入口，因为看了答案再判一次只会虚高。
 - 结果条右侧有「改判」：模型判错时点开四档手选一档。主进程会用**评分前的卡片状态**重算，而不是在已调度的结果上再叠一次，所以连点两次不会把间隔乘两遍。
+- 结果条上还有「重新回答」：对这次作答不满意时点它，会撤销这一轮判定——卡片按评分前快照还原（间隔不会叠两次），这次的作答记录连同录音一起删掉，答案重新收起，光标回到作答框重答一遍。期间改过的卡面内容（比如按建议答案修好的背面）会保留，不会被一起倒回去。
 - 判定时**顺带审卡片自己的答案**：模型如果认为背面写错了（`wrong`）或缺了核心点（`partial`），会在结果条下面多出一块提示，说明问题并给一版可以直接替换的完整答案。这里只提示、**绝不自动改卡**——「复制建议答案」拿去自己改，或点「填入编辑器」把建议填进背面输入框，确认后仍然要自己点「保存修改」。背面改过之后提示自动收起；只说有问题却给不出替换答案的，按没问题处理，避免每次判定都挂一条没法动手的抱怨。
 - 每次作答都进 `answers.json`（原文 + 档位 + 理由 + 时间），学习页下方「作答历史」按卡片展示，可单条删除。删卡片时连带清掉它的历史。历史里存着上次的作答原文，所以只在翻面后出现，免得在问题面漏答案。
 - 顺手给模型带最近 3 次作答作背景，便于判断是进步还是退步；prompt 里明确写了「仅作参考，本次判定只看本次回答」，防止它为了体现进步而抬高档位。
+
+### 语音作答
+
+- 作答框上有「语音作答」按钮：按一下开始录、再按一下停止（也支持按住说话），录的时候显示 `0:00 / 5:00` 计时。单段上限 5 分钟、20MB，到点自动停。
+- 录音先落盘再转写：`notesPath/.memory_card/voice/<uuid>.webm`（Electron 里 MediaRecorder 给的是 webm/opus）。转写失败不必重录——文件已经在盘上，改完设置点「重新转写」就能再试一次。
+- 录音的**存活跟着作答记录走**：只有判成功的那一次作答会把录音留在笔记库里（历史里能回听）。放弃录音、切卡换一张、判定失败、录了没提交就退出，这几条路都会连文件一起收掉——没有记录就没有能回听的入口，留着只是笔记库里的一堆孤儿音频。
+- `answers.json` 里只存引用（`audio: { id, fileName, mimeType, durationMs, size }`），音频本体不进 JSON——5 分钟 opus 约 1MB，塞进 JSON 再 base64 要涨三分之一，还跟着一起读写整份历史。
+- 停止录音后原地出现播放器，**先自己听一遍**再决定要不要转写；转不出来时「重新转写」再试一次，「放弃录音」直接丢文件。
+- 转写**不是** OpenAI 的 `/audio/transcriptions`：移动云把识别模型挂在 `chat/completions` 上，请求体就是一个普通 chat 请求，`content` 里放一个 `{ type: "audio", audio: "data:audio/webm;base64,..." }` 的 part，转写文字在 `choices[0].message.content` 里。同一个地址，判分和识别各发各的 body。
+- 实测记录：把音频塞进 OpenAI 那套 `input_audio` 会 400（`The provided URL does not appear to be valid`）；`/cmt/api/v1/services/audio/asr/transcription` 是 404。`audio/webm;codecs=opus` 的 data URL 直接被接受，所以录完不用转格式。
+- 转出来的文字填进作答框、可以改完再提交，判分流程与纯文字作答完全一致；录音作为这次作答的附件一起进历史，历史里能回听。
+- 不额外塞 `language` / `prompt` / `response_format`：少一个字段少一次被网关当成「多模态对话」而不是「转写」的机会。
+- 识别接口在「设置 → 记忆卡语音作答」：`识别地址 / 识别模型 / Key` 留空就继承上面的 AI 判定配置（地址就是判定那个 `/chat/completions`，路径前缀原样保留；老配置里留着 `/audio/transcriptions` 的会自动换回来）。默认模型 `Qwen/Qwen3-ASR-Flash`，**要先在控制台把这个模型开通**，否则网关回 404——录音、回听、历史都不受影响，只是转不出文字，界面会提示改手写。
+- 「测试识别接口」发一段 0.4 秒探测音，只验证地址 / Key / 模型能不能通到网关；探测音没有语义，转出空文本算通，所以「通道通」和「转出文字」分开报。
+- 作答历史里带录音的条目有「语音」标记和一个播放器（`file://` 直接播，不经主进程）。删掉那条作答后，没人引用的录音会在下次读历史 / 删卡片时一起清掉，不会在笔记库里越攒越多。
 
 ## 手机客户端
 
@@ -112,18 +136,30 @@ userData/config.json          提醒、回顾历史、存储路径等设置（�
 - **局域网同步**：PC「设置 → 局域网同步」开启并生成 6 位配对码，手机「设置 → 局域网同步」填电脑内网 IP 与配对码，点「立即同步」。之后首页顶部的「同步」按钮可以随时再拉一次。记忆卡参数由 PC 单向下发，手机端的作答与复习进度会合并回去。
 - **离线包**：PC「设置」→「导出手机离线包」，把 `.notice-note-mobile` 传到手机，客户端点「导入文件」。导入采用**整包预校验 + 单个 IndexedDB 跨 store 事务**：中途失败会整体回滚，旧的 snapshot 与附件都不会被部分覆盖。
 
-四个 Tab：
+三个 Tab：
 
 - **笔记**：列表、正文与附件。图片可在应用内点开预览；PDF / Word / Excel / 压缩包只保存到本地，手机端不预览（请在电脑端打开）。
-- **日历**：对标 PC 的提醒日历。网格上三种标记——安排条数徽章、今日回顾绿点、已看过蓝点。点条目**原地展开抽屉**，不切月份、不改选中日。
-- **回顾**：按天浏览，选一天看当天的笔记与资料，只读。
+- **日记**：对标 PC 的回顾。按天浏览，选一天看当天的笔记与资料，只读；首页的「提醒日历」按钮弹出同一份日历视图（不再单独占一个 Tab），网格上三种标记——安排条数徽章、今日回顾绿点、已看过蓝点，点条目**原地展开抽屉**，不切月份、不改选中日。
 - **记忆**：复用 PC 的 SM-2 调度与 AI 判定（走同一份共享库，判据完全一致），可以刷卡、作答、看判定理由；答案面会显示卡片助记，也能直接在手机上写/改（同步时按 `mnemonicDirty` 标记回传 PC）；若模型认为卡片答案有误或不全，也会显示那版建议答案并可复制，但改正反面仍要回 PC；复习进度会随下一次同步回传。
 
-手机端有 6 套主题（`paper` / `blue` / `mint` / `dark` / `deepseek` / `deepseek_dark`），与 PC 极简主题同名同色，选择存在本地。键盘弹出时底部 Tab 会收起、下边距同步收窄，把空间让给作答区；键盘收起或视口恢复后自动还原。
+手机端有 8 套主题（`paper` / `blue` / `mint` / `dark` / `deepseek` / `deepseek_dark` / `nte_clinsna` / `nte_clinsna_luxe`），前 6 套与 PC 同名同色，后 2 套沿用 PC 的 NTE 主题配色，选择存在本地。键盘弹出时底部 Tab 会收起、下边距同步收窄，把空间让给作答区；键盘收起或视口恢复后自动还原。
+
+### 手机端语音作答
+
+与 PC 同一套流程：作答框旁录音 → 停止后本地试听 → 转写成文字填进作答框 → 提交判分，录音随这次作答进历史。
+
+- 录音走 `MediaRecorder`，格式取浏览器给的第一个（安卓 WebView 是 `audio/webm;codecs=opus`）。单段上限同样是 5 分钟、8MB——手机端要整份 base64 交给原生 HTTP，上限压得比 PC 低，超了先提示再停。
+- **录音本体只在本机**：存在 IndexedDB 的独立 `voice` store（不跟 snapshot 一起整份读写），文件由 `@capacitor/filesystem` 写进应用私有目录。作答条目里只留引用 `audio: { id, fileName, mimeType, durationMs, size }`。
+- 顺序是先落盘再转写：转写失败录音还在，可以「重新转写」，也可以「放弃录音」。判分成功后录音才正式挂到这条作答上；没挂上去的由 `memPruneVoiceOrphans` 清掉。
+- 转写复用共享库 `lib/shared/asr.js`（和 PC 同一份，`npm run sync:libs` 同步）：同样是 `chat/completions` + `{ type: "audio", audio: "data:audio/webm;base64,..." }` 的 JSON 请求。真机走 Capacitor 原生 HTTP（`dataType: "json"`，绕 WebView 的 CORS），浏览器调试退回 `fetch`。
+- 识别配置在「设置 → 记忆卡语音作答」：`识别地址 / 识别模型 / Key` 留空就继承该页上面的 AI 判定配置（地址就是判定那个 `/chat/completions`）。Key 只存手机本机，不从 PC 同步。模型默认 `Qwen/Qwen3-ASR-Flash`，**要先在移动云控制台开通**，否则网关回 404；录音和回听不受影响，只是转不出文字，界面会提示改手写。
+- 「测试识别接口」发一段 0.4 秒探测音，只验通道通不通；探测音没有语义，转出空文本算通。
+- 作答历史里带录音的条目有「语音」标记和播放器，点开可回听（本地文件 URL）。删掉作答后没人引用的录音会在下次清孤儿时一起删。
+- 装机要 `android.permission.RECORD_AUDIO`（已在 `AndroidManifest.xml` 里；漏了 `getUserMedia` 直接被拒，报错还看不出是权限问题）。`tests/android-packaging.test.js` 之外，`tests/source-contracts.test.js` 也锁了这条权限和整条手机端语音链路。
 
 手机端不校验密码：同步内容与离线包里的密码目录都是明文，界面上会明确标注「未加密」。
 
-`build:app` 产出的是 **debug 签名**的 APK：可以直接安装和覆盖升级，但用的是 Android 默认调试证书，不适合上架应用商店；正式分发需要另配 release 签名。`versionName` 与根 `package.json` 对齐（当前 `1.1.0`，`versionCode` 同步递增）。
+`build:app` 产出的是 **debug 签名**的 APK：可以直接安装和覆盖升级，但用的是 Android 默认调试证书，不适合上架应用商店；正式分发需要另配 release 签名。`versionName` 与根 `package.json` 对齐（当前 `1.2.0`，`versionCode` 同步递增）。
 
 装机后走局域网同步（「设置」里填电脑内网 IP + 配对码）依赖三处原生配置，少一处手机会静默失败：
 
@@ -139,7 +175,10 @@ userData/config.json          提醒、回顾历史、存储路径等设置（�
 npm test
 npm run lint
 npm run lint:syntax
+npm run check:libs
 npm audit --omit=dev
 ```
 
-`tests/` 用 Node 内置 `node:test`，覆盖日期月末 clamp、Windows 文件名清洗、资源回顾元数据落盘往返、离线包整包校验、原子写入/损坏降级，以及若干「防止 P0 问题回归」的源码契约检查。
+`tests/` 用 Node 内置 `node:test`，覆盖日期月末 clamp、Windows 文件名清洗、资源回顾元数据落盘往返、离线包整包校验、原子写入/损坏降级、配置/API Key 加解密往返、局域网同步的配对码生命周期与合并策略、天级提醒的到期/错过结算、远程图片的 SSRF/体积/类型校验（`electron.net.fetch` 用桩替换，不联网），以及若干「防止 P0 问题回归」的源码契约检查。
+
+`npm run check:libs` 比较 `notice_note_client_pc/src/lib/` 与手机端 `lib/shared/` 的 8 个共享库；改了源头忘了 `npm run sync:libs` 会在 CI 里失败。CI 还会在 `npm run bundle:pc` 之后比对 `notice_note_client_pc/src/vendor/editor-entry.js`，bundle 没跟着源码重新生成同样会失败。

@@ -138,11 +138,11 @@
       </label>
       <label class="msettings-field">
         <span>API 地址（OpenAI 兼容）</span>
-        <input id="msetAiBaseUrlInput" type="url" placeholder="https://qianfan.baidubce.com/v2/tokenplan/personal" autocomplete="off">
+        <input id="msetAiBaseUrlInput" type="url" placeholder="https://moma.cmecloud.cn/cmt/v1/chat/completions" autocomplete="off">
       </label>
       <label class="msettings-field">
         <span>模型</span>
-        <input id="msetAiModelInput" type="text" placeholder="deepseek-v4.1-flash" autocomplete="off">
+        <input id="msetAiModelInput" type="text" placeholder="DeepSeek-V4.1-Flash" autocomplete="off">
       </label>
       <label class="msettings-field">
         <span>API Key（只保存在手机本机）</span>
@@ -150,8 +150,31 @@
       </label>
       <div class="msettings-actions">
         <button id="msetAiSaveButton" class="primary-action" type="button">保存 AI 配置</button>
+        <button id="msetAiTestButton" class="secondary-action" type="button">测试判定</button>
       </div>
       <p id="msetAiStatus" class="msettings-status" role="status"></p>
+    </section>
+
+    <section class="msettings-section">
+      <h3>语音作答（记忆卡）</h3>
+      <p class="msettings-hint">录音只存在手机本地，不参与同步。这里填的是「录音转文字」的识别服务；留空就用上面 AI 判定那套地址和 Key。</p>
+      <label class="msettings-field">
+        <span>识别地址（跟判定共用一个 /chat/completions，留空沿用上面的）</span>
+        <input id="msetAsrBaseUrlInput" type="url" placeholder="https://moma.cmecloud.cn/cmt/v1" autocomplete="off">
+      </label>
+      <label class="msettings-field">
+        <span>识别模型</span>
+        <input id="msetAsrModelInput" type="text" placeholder="Qwen/Qwen3-ASR-Flash" autocomplete="off">
+      </label>
+      <label class="msettings-field">
+        <span>识别 Key（只保存在手机本机）</span>
+        <input id="msetAsrKeyInput" type="password" placeholder="留空沿用上面的 Key" autocomplete="off">
+      </label>
+      <div class="msettings-actions">
+        <button id="msetAsrSaveButton" class="primary-action" type="button">保存语音配置</button>
+        <button id="msetAsrTestButton" class="secondary-action" type="button">测试识别</button>
+      </div>
+      <p id="msetAsrStatus" class="msettings-status" role="status"></p>
     </section>
 
     <p class="msettings-note">同步与离线包内容均为明文，密码目录在手机端没有密码保护。</p>
@@ -193,16 +216,17 @@
   <script src="./lib/shared/sm2-scheduler.js?v=1"></script>
   <script src="./lib/shared/memory-card-store.js?v=1"></script>
   <script src="./lib/shared/ai-judge.js?v=1"></script>
+  <script src="./lib/shared/asr.js?v=1"></script>
   <script src="./lib/shared/day-index.js?v=2"></script>
   <script src="./lib/shared/sync-merge.js?v=1"></script>
   <script src="./lib/sync-plan.js?v=1"></script>
-  <script src="./store.js?v=1"></script>
+  <script src="./store.js?v=2"></script>
   <script src="./sync-client.js?v=1"></script>
   <script src="./app.js?v=24"></script>
   <script src="./calendar.js?v=6"></script>
   <script src="./review.js?v=3"></script>
-  <script src="./memory.js?v=5"></script>
-  <script src="./msettings.js?v=3"></script>
+  <script src="./memory.js?v=6"></script>
+  <script src="./msettings.js?v=4"></script>
   <script src="./tabs.js?v=6"></script>
 </body>
 </html>

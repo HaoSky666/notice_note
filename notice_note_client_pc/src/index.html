@@ -2,23 +2,14 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' file:; style-src 'self' 'unsafe-inline' file: data:; img-src 'self' file: data: blob: https:; font-src 'self' file: data:; connect-src 'self' file: data: blob: https:; worker-src 'self' blob: file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob:; script-src 'self' 'unsafe-eval' file:; style-src 'self' 'unsafe-inline' file: data:; img-src 'self' file: data: blob: https:; font-src 'self' file: data:; connect-src 'self' file: data: blob: https:; worker-src 'self' blob: file:; object-src 'none'; base-uri 'none'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Notice Note</title>
     <link rel="stylesheet" href="./styles.css">
   </head>
   <body>
-    <script>
-      // 启动画面预着色：首次绘制前把已存主题挂到 body，让下面的 --theme-* 令牌立刻生效。
-      // 不再自己维护深浅主题清单——配色全部交给主题块，新增主题不用改这里。
-      (function () {
-        try {
-          var saved = null;
-          try { saved = localStorage.getItem("notice-note:interface-theme"); } catch (e) {}
-          document.body.dataset.theme = saved || "paper";
-        } catch (e) {}
-      })();
-    </script>
+    <!-- 预着色脚本必须是外链：CSP 的 script-src 已不再放行内联脚本 -->
+    <script src="./renderer/theme-boot.js"></script>
     <!-- 启动画面：品牌字标 + 进度环 + 加载提示；骨架沿用 DSH boot screen，配色与标识跟随当前主题 -->
     <div id="bootScreen" class="boot-screen" role="status" aria-live="polite">
       <div class="boot-card">
@@ -315,6 +306,20 @@
                 <button id="memoryRevealButton" class="primary-button memory-reveal-button" type="button">显示答案</button>
                 <div id="memoryAnswerZone" class="memory-answer-zone" hidden>
                   <textarea id="memoryAnswerInput" class="memory-answer-input" rows="6" placeholder="先别翻答案，用自己的话回忆一遍。点「提交判定」后才会看到答案。"></textarea>
+                  <div class="memory-voice-row">
+                    <button id="memoryVoiceRecordButton" class="memory-voice-record" type="button" aria-pressed="false" title="按住说话也行：按一下开始，再按一下停止">
+                      <span class="memory-voice-dot" aria-hidden="true"></span>
+                      <span id="memoryVoiceRecordLabel">语音作答</span>
+                    </button>
+                    <span id="memoryVoiceTimer" class="memory-voice-timer" hidden>0:00 / 5:00</span>
+                    <span id="memoryVoiceStatus" class="memory-voice-status" role="status"></span>
+                  </div>
+                  <div id="memoryVoicePreview" class="memory-voice-preview" hidden>
+                    <audio id="memoryVoicePlayer" class="memory-voice-audio" controls preload="metadata"></audio>
+                    <span id="memoryVoicePreviewMeta" class="memory-voice-preview-meta"></span>
+                    <button id="memoryVoiceRetranscribeButton" class="memory-stage-edit" type="button" title="上次没转出文字时再试一次">重新转写</button>
+                    <button id="memoryVoiceDiscardButton" class="memory-stage-edit" type="button">放弃录音</button>
+                  </div>
                   <div class="memory-answer-actions">
                     <span id="memoryAnswerHint" class="memory-answer-hint">点「提交判定」提交 · Enter 换行 · 完全不会就写「不会」</span>
                     <button id="memoryAnswerSubmitButton" class="primary-button memory-answer-submit" type="button">提交判定</button>
@@ -327,6 +332,7 @@
                   </div>
                   <div class="memory-judge-actions">
                     <button id="memoryJudgeReasonToggle" class="memory-stage-edit" type="button" hidden>展开全文</button>
+                    <button id="memoryJudgeRetryButton" class="memory-stage-edit" type="button" title="撤销这次判定，回到问题面重新作答（本次作答记录会删掉）">重新回答</button>
                     <button id="memoryJudgeOverrideButton" class="memory-stage-edit" type="button" title="模型判得不对时手动改一档">改判</button>
                     <button id="memoryJudgeNextButton" class="primary-button memory-judge-next" type="button">下一张</button>
                   </div>
@@ -577,6 +583,22 @@
               </div>
               <button id="openThemePickerButton" class="secondary-button" type="button">浏览与切换主题...</button>
             </div>
+            <div class="settings-storage-card settings-zoom-card">
+              <div class="settings-storage-heading">
+                <div>
+                  <strong>文字大小</strong>
+                  <p>等比例放大界面文字与控件，适配 2K/4K 高分辨率显示器；点击立即生效并自动记住</p>
+                </div>
+                <span id="settingsZoomValue" class="settings-zoom-value" aria-live="polite">100%</span>
+              </div>
+              <div id="settingsZoomOptions" class="settings-zoom-options" role="group" aria-label="文字大小">
+                <button class="settings-zoom-option" type="button" data-zoom="0.9" aria-pressed="false"><span>小</span><small>90%</small></button>
+                <button class="settings-zoom-option" type="button" data-zoom="1" aria-pressed="true"><span>标准</span><small>100%</small></button>
+                <button class="settings-zoom-option" type="button" data-zoom="1.1" aria-pressed="false"><span>稍大</span><small>110%</small></button>
+                <button class="settings-zoom-option" type="button" data-zoom="1.25" aria-pressed="false"><span>大</span><small>125%</small></button>
+                <button class="settings-zoom-option" type="button" data-zoom="1.5" aria-pressed="false"><span>特大</span><small>150%</small></button>
+              </div>
+            </div>
             <div class="settings-storage-card">
               <div class="settings-storage-heading">
                 <div>
@@ -637,21 +659,48 @@
               <div class="settings-ai-grid">
                 <label class="settings-ai-field">
                   <span>API 地址</span>
-                  <input id="aiJudgeBaseUrlInput" type="text" autocomplete="off" spellcheck="false" placeholder="https://qianfan.baidubce.com/v2/tokenplan/personal">
+                  <input id="aiJudgeBaseUrlInput" type="text" autocomplete="off" spellcheck="false" placeholder="https://moma.cmecloud.cn/cmt/v1/chat/completions">
                 </label>
                 <label class="settings-ai-field">
                   <span>模型名</span>
-                  <input id="aiJudgeModelInput" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-v4.1-flash">
+                  <input id="aiJudgeModelInput" type="text" autocomplete="off" spellcheck="false" placeholder="DeepSeek-V4.1-Flash">
                 </label>
                 <label class="settings-ai-field settings-ai-field-wide">
                   <span>API Key</span>
-                  <input id="aiJudgeApiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="bce-v3/ALTAKSP-...">
+                  <input id="aiJudgeApiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
                 </label>
               </div>
               <div class="settings-storage-actions">
                 <button id="testAiJudgeButton" class="secondary-button" type="button">测试连接</button>
                 <button id="saveAiJudgeButton" class="secondary-button" type="button">保存</button>
                 <span id="aiJudgeStatus" class="settings-export-status" role="status"></span>
+              </div>
+            </div>
+            <div class="settings-storage-card">
+              <div class="settings-storage-heading">
+                <div>
+                  <strong id="voiceAsrTitle">记忆卡语音作答</strong>
+                  <p>录音转文字用语音识别接口；录音存在笔记库里，在作答历史里可以回听。留空就用上面的 AI 判定配置</p>
+                </div>
+              </div>
+              <div class="settings-ai-grid">
+                <label class="settings-ai-field settings-ai-field-wide">
+                  <span>识别接口地址</span>
+                  <input id="voiceAsrEndpointInput" type="text" autocomplete="off" spellcheck="false" placeholder="留空 = 直接用上面的 API 地址（识别也走 /chat/completions）">
+                </label>
+                <label class="settings-ai-field">
+                  <span>识别模型名</span>
+                  <input id="voiceAsrModelInput" type="text" autocomplete="off" spellcheck="false" placeholder="Qwen/Qwen3-ASR-Flash">
+                </label>
+                <label class="settings-ai-field">
+                  <span>API Key</span>
+                  <input id="voiceAsrKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="留空 = 用上面的 Key">
+                </label>
+              </div>
+              <div class="settings-storage-actions">
+                <button id="testVoiceAsrButton" class="secondary-button" type="button">测试识别接口</button>
+                <button id="saveVoiceAsrButton" class="secondary-button" type="button">保存</button>
+                <span id="voiceAsrStatus" class="settings-export-status" role="status"></span>
               </div>
             </div>
           </section>

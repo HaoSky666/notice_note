@@ -21,7 +21,7 @@ function app(file) {
 test('P0-1 资源归天日期与主次角色必须落盘并在重扫时回填', () => {
   const main = pc('main.js');
   assert.match(main, /loadResourceMetadata\(\)/, '重扫前必须读取落盘元数据');
-  assert.match(main, /applyResourceMetadata\(scanned, resourceMetadata/, '扫描时要回填');
+  assert.match(pc('lib/library-scan.js'), /applyResourceMetadata\(scanned, target\.metadata/, '扫描时要回填');
   assert.match(main, /async function persistReviewMetadata\(entry, target, filePath\)/);
   assert.match(main, /setResourceMetadata\(filePath, target\)/);
   assert.match(main, /await saveResourceMetadata\(\)/);
@@ -88,8 +88,10 @@ test('P1-7 通知不泄露锁定目录标题；离线包不谎报已解锁', () 
   const main = pc('main.js');
   assert.match(main, /function isProtectedContent\(folderId\)/);
   assert.match(main, /getReviewDayContent\(record\.dayKey, \{ includeProtected: false \}\)/);
-  assert.match(main, /isUnlocked: false/);
-  assert.match(main, /isPlaintextExport: isFolderProtected\(folder\)/);
+  // 手机快照摘要已抽到 lib/mobile-export.js
+  const mobileExport = pc('lib/mobile-export.js');
+  assert.match(mobileExport, /isUnlocked: false/);
+  assert.match(mobileExport, /isPlaintextExport: isFolderProtected\(folder\)/);
   assert.match(app('app.js'), /此离线包未加密|未加密/);
   assert.match(app('app.js'), /normalizeMobileFolder/);
 });
@@ -136,14 +138,31 @@ test('P2-15/18/21/25/26/28 关键接线都在', () => {
   assert.match(main, /async function refreshAfterFolderStructureChange\(\)/);
   assert.match(main, /set noteFileMap\(value\) \{ noteFileMap = value; \}/);
   assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/);
-  assert.match(main, /shouldSkipScanEntry\(entry\.name/);
+  assert.match(pc('lib/library-scan.js'), /shouldSkipScanEntry\(entry\.name/);
   assert.match(main, /async function cleanupOrphanImageAssets/);
   assert.match(main, /readJsonWithCorruptFallback\(getConfigPath\(\), null\)/);
+  // 文件夹写操作的返回值也不能泄漏内部对象（passwordHash/passwordSalt）。
+  assert.match(main, /return sanitizeFolderForClient\(folder\);/);
+  assert.match(main, /return getVisibleFolders\(\);/);
+  assert.match(pc('ipc/folders.js'), /return ctx\.sanitizeFolderForClient\(/);
   assert.match(pc('index.html'), /http-equiv="Content-Security-Policy"/);
   const editorEntry = fs.readFileSync(path.join(PC, 'editor-entry.js'), 'utf8');
   assert.match(editorEntry, /cm-remote-image-hint/, '远程图片必须点击后才加载');
   assert.match(editorEntry, /const isRemote =/);
   assert.match(editorEntry, /const loadRemote = \(\) =>/);
+});
+
+test('API Key 落盘走 safeStorage 密文，读取时解密', () => {
+  const main = pc('main.js');
+  assert.match(main, /const \{ createSecretBox \} = require\('\.\/lib\/secret-box'\)/);
+  assert.match(main, /safeStorage\.isEncryptionAvailable\(\)/);
+  assert.match(main, /aiJudge: secretBox\.sealConfig\(aiJudgeConfig\)/);
+  assert.match(main, /voiceAsr: secretBox\.sealConfig\(voiceAsrConfig\)/);
+  assert.match(main, /normalizeAiJudgeConfig\(secretBox\.openConfig\(config\.aiJudge\)\)/);
+  assert.match(main, /toStoredAsrConfig\(secretBox\.openConfig\(config\.voiceAsr\)\)/);
+  const secretBox = pc('lib/secret-box.js');
+  assert.match(secretBox, /enc:v1:/);
+  assert.match(secretBox, /function openConfig\(config\)/);
 });
 
 test('P2-17/24 状态收敛与共享天索引', () => {
@@ -199,8 +218,10 @@ test('第二轮 R2/R3/R6/R7/R8/R9/R10/R16/R17/R18 接线都在', () => {
   // R7 / R8 / R9 / R10
   assert.match(main, /resourceMetadata = previousState\.resourceMetadata/);
   assert.match(main, /const previousResourceMetadata = structuredClone\(resourceMetadata\)/);
-  assert.match(main.slice(main.indexOf('async function scanDirectory('), main.indexOf('function classifyResourceFile(')),
-    /shouldSkipScanEntry\(entry\.name, false, REVIEW_FOLDER_NAME\)/);
+  // 扫描已抽到 lib/library-scan.js，点文件过滤规则跟着实现走。
+  const scanner = pc('lib/library-scan.js');
+  assert.match(scanner.slice(scanner.indexOf('async function scanNotes('), scanner.indexOf('async function scanResources(')),
+    /shouldSkipScanEntry\(entry\.name, false, reviewFolderName\)/);
   assert.match(main, /不能删除包含日记目录的文件夹/);
   assert.match(pc('ipc/folders.js'), /ctx\.assertMutableFolder\(folder, '移动'\)/);
 
@@ -432,7 +453,6 @@ test('记忆卡到期文案自己走：分钟级步骤到点自动回队列，�
 test('记忆卡学习顺序：默认按顺序、可切随机，并随同步清单带到手机端', () => {
   const sm2 = pc('lib/sm2-scheduler.js');
   const store = pc('lib/memory-card-store.js');
-  const main = pc('main.js');
   const index = pc('index.html');
   const dom = pc('renderer/dom.js');
   const memory = pc('renderer/memory.js');
@@ -457,8 +477,9 @@ test('记忆卡学习顺序：默认按顺序、可切随机，并随同步清�
 
   // 同步：设置跟着 /api/manifest 的 memory.settings 走，手机端读同一份
   assert.match(
-    main,
-    /memory: \{\s*\n\s*cards: memoryCards,\s*\n\s*settings: memorySettings\s*\n\s*\}/
+    pc('lib/sync-domain.js'),
+    /memory: \{\s*\n\s*cards: getMemoryCards\(\),\s*\n\s*settings: getMemorySettings\(\)\s*\n\s*\}/,
+    '清单里的 memory 段在 lib/sync-domain.js'
   );
   assert.match(
     app('lib/shared/memory-card-store.js'),
@@ -664,7 +685,12 @@ test('记忆卡 AI 判定：作答 → 模型 → 落盘调度的接线', () => 
   // key 只在主进程：渲染层只发起 invoke，不发网络请求、不碰 apiKey
   assert.match(memoryIpc, /ipcMain\.handle\('memory:judge', ctx\.judgeMemoryAnswer\)/);
   assert.match(preload, /judgeMemoryAnswer: \(payload\) => ipcRenderer\.invoke\('memory:judge', payload\)/);
-  assert.match(memory, /window\.noticeNote\.judgeMemoryAnswer\(\{ cardId, answer \}\)/);
+  // 语音作答：判定请求要带上录音 id，主进程才认得出这条作答是语音、并把录音写进记录
+  assert.match(
+    memory,
+    /window\.noticeNote\.judgeMemoryAnswer\(\{\s*cardId,\s*answer,\s*audioId: memoryVoiceClip\?\.id \|\| ""\s*\}\)/,
+    '渲染层发起判定时要带上录音 id'
+  );
   assert.doesNotMatch(memory, /apiKey/, '渲染层不该出现 apiKey');
   assert.doesNotMatch(memory, /fetch\(/, '渲染层不该自己发请求');
 
@@ -702,6 +728,48 @@ test('记忆卡 AI 判定：作答 → 模型 → 落盘调度的接线', () => 
   assert.match(memory, /if \(memoryAnswerDraftCardId !== card\.id\) \{/);
   // 中文输入法选词回车不能当成提交
   assert.match(memory, /if \(event\.isComposing \|\| event\.keyCode === 229\) \{/);
+});
+
+test('记忆卡 AI 判定：重新回答要撤销本次判定并回到作答框', () => {
+  const main = pc('main.js');
+  const preload = pc('preload.js');
+  const memoryIpc = pc('ipc/memory-cards.js');
+  const memory = pc('renderer/memory.js');
+  const index = pc('index.html');
+  const dom = pc('renderer/dom.js');
+
+  // 界面入口：结果条上的按钮，改判 / 下一张旁边
+  assert.match(index, /id="memoryJudgeRetryButton"[^>]*>重新回答<\/button>/);
+  assert.match(dom, /const memoryJudgeRetryButton = document\.querySelector\("#memoryJudgeRetryButton"\);/);
+  assert.match(memory, /memoryJudgeRetryButton\?\.addEventListener\("click", retryMemoryAnswer\);/);
+
+  // IPC 链路
+  assert.match(memoryIpc, /ipcMain\.handle\('memory:rollback', ctx\.rollbackMemoryJudge\)/);
+  assert.match(preload, /rollbackMemoryJudge: \(payload\) => ipcRenderer\.invoke\('memory:rollback', payload\)/);
+
+  // 主进程：按评分前快照还原调度、删掉这次作答记录与录音，不能把调度后的卡直接倒回去
+  const rollback = main.slice(
+    main.indexOf('async function rollbackMemoryJudge'),
+    main.indexOf('async function listMemoryAnswers')
+  );
+  assert.ok(rollback.length > 0, 'main.js 要有 rollbackMemoryJudge');
+  assert.match(rollback, /context\.cardBefore/);
+  assert.match(rollback, /removeAnswerEntry\(memoryAnswers, context\.entryId\)/);
+  assert.match(rollback, /pruneOrphanVoiceFiles\(\)/);
+  assert.match(rollback, /lastMemoryJudge = null;/);
+  // 判定后改过卡面内容（如按建议答案修了背面）要保留当前内容，不能一起倒回
+  assert.match(rollback, /front: card\.front,/);
+  assert.match(rollback, /back: card\.back,/);
+
+  // 渲染层：撤销后答案重新收起、回到问题面并聚焦作答框
+  const retry = memory.slice(
+    memory.indexOf('async function retryMemoryAnswer'),
+    memory.indexOf('function goToNextMemoryCard')
+  );
+  assert.ok(retry.length > 0, 'memory.js 要有 retryMemoryAnswer');
+  assert.match(retry, /window\.noticeNote\.rollbackMemoryJudge\(\{ cardId \}\)/);
+  assert.match(retry, /memoryRevealed = false;/);
+  assert.match(retry, /focusMemoryAnswerInput\(\);/);
 });
 
 test('记忆卡 AI 判定：没配 Key 或判定失败都要退回手动四档', () => {
@@ -801,18 +869,22 @@ test('新增的作答区与历史样式同样跟主题走，不写死颜色', ()
 });
 
 test('局域网同步：附件白名单放行笔记内嵌图片，其余内部目录仍拒绝', () => {
+  // 同步领域逻辑已从 main.js 抽到 lib/sync-domain.js，契约断言跟着实现走。
   const main = pc('main.js');
-  const start = main.indexOf('function resolveSyncAsset(');
-  assert.ok(start > 0, 'resolveSyncAsset 必须存在');
-  const end = main.indexOf('\n}', start);
-  const block = main.slice(start, end > start ? end : undefined);
+  const domain = pc('lib/sync-domain.js');
+  assert.match(main, /require\('\.\/lib\/sync-domain'\)/, 'main.js 应委托 lib/sync-domain.js');
+  assert.doesNotMatch(main, /function resolveSyncAsset\(/, '附件白名单不该再散落在 main.js');
+  const start = domain.indexOf('function resolveAsset(');
+  assert.ok(start > 0, 'resolveAsset 必须存在');
+  const end = domain.indexOf('\n}', start);
+  const block = domain.slice(start, end > start ? end : undefined);
   // 内嵌图片在内部元数据目录的 notice_note_images 子目录，属于内容，必须单独放行
-  assert.match(block, /IMAGE_ASSET_DIR_NAME/, '图片子目录白名单不能丢');
+  assert.match(block, /imageAssetDirName/, '图片子目录白名单不能丢');
   assert.match(block, /isPathInside\(imageRoot, absolute\)/);
   // 其余内部目录（密码哈希、卡片落盘等）仍然拒绝
   assert.match(block, /isInternalDirectory\(segment\)/);
   // 清单与下载走同一份快照资产集合，避免「清单有、下载 404」的契约错位
-  assert.match(main, /assets: snapshot\.assets/);
+  assert.match(domain, /assets: snapshot\.assets/);
 });
 
 test('手机端 hidden 兜底：自定义 display 的面板/遮罩必须能被 hidden 隐藏', () => {
@@ -821,20 +893,21 @@ test('手机端 hidden 兜底：自定义 display 的面板/遮罩必须能被 h
 });
 
 test('手机端镜像 PC 可见性：浏览藏回顾文件夹，回顾/日历只取复习文件', () => {
-  const main = pc('main.js');
+  // 手机快照的摘要/图片转换已抽到 lib/mobile-export.js，契约跟着实现走。
+  const mobileExport = pc('lib/mobile-export.js');
   // 文件夹摘要必须带 isReviewFolder，手机端才能隐藏 .study_notice（PC 侧边栏同款规则）
-  const folderSummary = main.slice(
-    main.indexOf('function createMobileFolderSummary('),
-    main.indexOf('async function createMobileExportSnapshot('),
+  const folderSummary = mobileExport.slice(
+    mobileExport.indexOf('function createMobileFolderSummary('),
+    mobileExport.indexOf('function convertNoteImages('),
   );
   assert.match(folderSummary, /isReviewFolder: Boolean\(folder\.isReviewFolder\)/);
   // 笔记/资源摘要都要带 isReviewFile，回顾与日历候选才能只认复习文件
-  const noteSummary = main.slice(
-    main.indexOf('function createMobileNoteSummary('),
-    main.indexOf('function createMobileFolderSummary('),
+  const noteSummary = mobileExport.slice(
+    mobileExport.indexOf('function createMobileNoteSummary('),
+    mobileExport.indexOf('function createMobileFolderSummary('),
   );
   assert.match(noteSummary, /isReviewFile: Boolean\(note\.isReviewFile\)/);
-  assert.match(main, /isReviewFile: Boolean\(file\.isReviewFile\)/, '资源摘要缺 isReviewFile');
+  assert.match(mobileExport, /isReviewFile: Boolean\(file\.isReviewFile\)/, '资源摘要缺 isReviewFile');
 
   const appSource = app('app.js');
   assert.match(appSource, /function isReviewBrowseFolder\(/, '需要沿祖先链判断回顾目录');
@@ -1405,6 +1478,142 @@ test('记忆卡 AI 判定：背面有误/不全时给替换答案，只提示不
   );
 });
 
+test('PC 语音作答：录音落盘、转写、回听整条链路不许断', () => {
+  const main = pc('main.js');
+  const preload = pc('preload.js');
+  const memoryIpc = pc('ipc/memory-cards.js');
+  const memory = pc('renderer/memory.js');
+  const index = pc('index.html');
+  const dom = pc('renderer/dom.js');
+  const settings = pc('renderer/settings.js');
+  const asr = pc('lib/asr.js');
+
+  // 渲染层只 invoke，录音字节和 Key 都不过渲染层的手
+  for (const channel of [
+    'memory:voice:save',
+    'memory:voice:transcribe',
+    'memory:voice:delete',
+    'memory:voice:get',
+    'memory:voice:update',
+    'memory:voice:test'
+  ]) {
+    assert.match(memoryIpc, new RegExp(`ipcMain\\.handle\\('${channel}'`), `${channel} 要注册`);
+  }
+  assert.match(preload, /saveMemoryVoice: \(payload\) => ipcRenderer\.invoke\('memory:voice:save', payload\)/);
+  assert.match(preload, /transcribeMemoryVoice: \(payload\) => ipcRenderer\.invoke\('memory:voice:transcribe', payload\)/);
+  assert.match(preload, /deleteMemoryVoice: \(payload\) => ipcRenderer\.invoke\('memory:voice:delete', payload\)/);
+  assert.match(preload, /getVoiceSettings: \(\) => ipcRenderer\.invoke\('memory:voice:get'\)/);
+  assert.match(preload, /updateVoiceSettings: \(settings\) => ipcRenderer\.invoke\('memory:voice:update', settings\)/);
+  assert.match(preload, /testAsr: \(\) => ipcRenderer\.invoke\('memory:voice:test'\)/);
+  assert.doesNotMatch(memory, /apiKey/, '渲染层不该出现 apiKey');
+  assert.match(memory, /navigator\.mediaDevices\.getUserMedia\(/, '录音只在渲染层做，主进程拿不到麦克风');
+  assert.match(memory, /new MediaRecorder\(memoryVoiceStream/, '录音走 MediaRecorder');
+
+  // 麦克风权限：Electron 默认全拒，必须显式放行 media，且只放行 media
+  assert.match(main, /defaultSession\.setPermissionRequestHandler\(/);
+  assert.match(main, /permission !== 'media'/, '只放行麦克风，其余权限继续拒');
+  assert.match(main, /setPermissionCheckHandler\(\(_webContents, permission\) => permission === 'media'\)/);
+
+  // 录音文件跟卡片同根落盘，切库备份都跟着走
+  assert.match(main, /const MEMORY_VOICE_DIR_NAME = 'voice';/);
+  assert.match(main, /path\.join\(getMemoryCardDirPath\(\), MEMORY_VOICE_DIR_NAME\)/);
+  assert.match(main, /pendingVoiceClips\.set\(id, clip\)/);
+  assert.match(main, /if \(bytes\.length > ASR_MAX_BYTES\)/, '超过上限的录音要在写盘前挡掉');
+
+  // 判定时按 audioId 取回录音元信息；引用失效要在发请求之前就报错，别白花一次请求
+  const judgeBody = main.slice(main.indexOf('async function judgeMemoryAnswer'));
+  const clipLookup = judgeBody.indexOf('pendingVoiceClips.get(String(input.audioId))');
+  const networkCall = judgeBody.indexOf('requestAiJudge(');
+  assert.ok(clipLookup > -1, '判定要按 audioId 找录音');
+  assert.ok(clipLookup < networkCall, '录音校验必须排在调模型之前');
+  assert.match(judgeBody, /这段录音已经失效了/);
+  assert.match(judgeBody, /audio: audioClip\s*\n?\s*\?/, '判定后要把录音引用写进作答记录');
+  assert.match(judgeBody, /kind: audioClip \? 'voice' : 'text'/);
+
+  // 转写：端点与判定共用 chat/completions（移动云把 ASR 挂在 chat 上），探针音频用来测连接
+  assert.match(asr, /const ASR_DEFAULT_MODEL = 'Qwen\/Qwen3-ASR-Flash';/);
+  assert.match(main, /buildProbeWav\(\), fileName: 'probe\.wav'/);
+  assert.match(main, /normalizeAsrConfig\(/, '语音配置要经过归一化，空字段继承判定那边');
+
+  // 作答历史里要能回听：渲染层给带录音的条目挂一个 <audio>
+  assert.match(memory, /entry\.audio\?\.url \? document\.createElement\("audio"\)/);
+  assert.match(memory, /memory-history-audio/);
+
+  // 界面接线：录音按钮、预览播放器、语音设置卡三处都要在页面上
+  assert.match(index, /id="memoryVoiceRecordButton"/);
+  assert.match(index, /id="memoryVoicePlayer"/);
+  assert.match(index, /id="voiceAsrEndpointInput"/);
+  assert.match(index, /id="voiceAsrModelInput"/);
+  assert.match(index, /id="testVoiceAsrButton"/);
+  assert.match(dom, /const memoryVoiceRecordButton = document\.querySelector\("#memoryVoiceRecordButton"\)/);
+  assert.match(dom, /const voiceAsrModelInput = document\.querySelector\("#voiceAsrModelInput"\)/);
+  assert.match(settings, /async function testVoiceAsrConnection\(/);
+  assert.match(settings, /window\.noticeNote\.testAsr\(/);
+});
+
+test('手机端语音作答：录音存本机、历史可回听、识别配置继承判定配置', () => {
+  const store = app('store.js');
+  const memory = app('memory.js');
+  const msettings = app('msettings.js');
+  const index = app('index.html');
+  const sync = read('scripts/sync-mobile-libs.js');
+  const manifest = read('notice_note_client_app/android/app/src/main/AndroidManifest.xml');
+
+  // 录音本体进 IndexedDB 的独立 store：不跟 snapshot 一起整份读写，
+  // 也不会被离线包 / 同步带上手机以外的地方。
+  assert.match(store, /const VOICE_STORE = 'voice'/);
+  for (const fn of [
+    'saveVoiceBlob',
+    'readVoiceBlob',
+    'deleteVoiceBlob',
+    'pruneVoices',
+    'ensureVoiceUrl',
+    'peekVoiceUrl',
+    'getAsrConfig',
+    'saveAsrConfig'
+  ]) {
+    assert.match(store, new RegExp(`function ${fn}\\(`), `手机端 store 要有 ${fn}`);
+  }
+  assert.match(store, /normalizeAsrConfig\(stored, getAiConfig\(\)\)/, '识别配置留空要继承 AI 判定配置');
+
+  // 录音只在渲染层做，转写走 POST，文字填回作答框
+  assert.match(memory, /navigator\.mediaDevices\.getUserMedia\(\{ audio: true \}\)/);
+  assert.match(memory, /new window\.MediaRecorder\(stream/);
+  assert.match(memory, /NoticeNoteAsr\.buildTranscribePayload\(/, '转写走 chat/completions + audio part，形状与 PC 共用同一份库');
+  assert.match(memory, /'Content-Type': 'application\/json'/, '请求体是 JSON：音频转成 data URL 放在 content 里，不再是 multipart');
+  assert.match(memory, /dataType: 'json'/, '原生 HTTP 发字符串 JSON 就够，不用 dataType:file');
+  assert.match(memory, /entry\.kind = 'voice'/, '提交后要把录音引用挂到作答条目上');
+
+  // 问题面两个分支（配了 AI / 没配 AI）都要有录音入口，答案面要有本次回听与历史
+  assert.equal(
+    (memory.match(/memRenderVoiceControls\(area, session\);/g) || []).length,
+    2,
+    '配了 AI 和没配 AI 都要能录音'
+  );
+  assert.match(memory, /memRenderHistory\(area, card\)/);
+  assert.match(memory, /if \(session\.audio && !session\.audioAttached\)/);
+  assert.match(memory, /entry\.audio = \{ \.\.\.session\.audio \}/, '录音引用要拷进作答条目，别让会话清空连带丢引用');
+
+  // 转写失败不能连带丢录音：先落盘再转写
+  const finish = memory.slice(memory.indexOf('async function memFinishRecording'));
+  assert.ok(
+    finish.indexOf('saveVoiceBlob') > -1 && finish.indexOf('saveVoiceBlob') < finish.indexOf('memTranscribeRecording('),
+    '先存录音再转写：转写失败也不至于白录一遍'
+  );
+
+  // 设置面板：四个框 + 保存 + 测试
+  for (const id of ['msetAsrBaseUrlInput', 'msetAsrModelInput', 'msetAsrKeyInput', 'msetAsrSaveButton', 'msetAsrTestButton']) {
+    assert.match(index, new RegExp(`id="${id}"`), `设置面板缺 ${id}`);
+    assert.match(msettings, new RegExp(`#${id}`), `msettings.js 没接 ${id}`);
+  }
+  assert.match(msettings, /memTestAsrConfig\(\)/, '测试按钮复用同一个转写实现，别再写一份网络代码');
+  assert.match(index, /<script src="\.\/lib\/shared\/asr\.js/, '共享库要在手机上加载');
+  assert.match(sync, /'asr\.js'/, 'asr.js 走共享库同步，PC 改了要能同步到手机');
+
+  // 没有麦克风权限，getUserMedia 直接被拒，而且报错看不出是权限问题
+  assert.match(manifest, /android\.permission\.RECORD_AUDIO/);
+});
+
 test('PC 设置弹窗：不画滚动条，点遮罩空白也能关', () => {
   const css = pc('styles.css');
   const boot = pc('renderer/boot.js');
@@ -1691,4 +1900,56 @@ test('PC 删除类确认走页面内对话框，不再用原生 confirm', () => 
   // 点遮罩空白关闭：内边距上的点击 target 也是 dialog，只能按坐标判断
   assert.match(boot, /appConfirmDialog\?\.addEventListener\("click"/, '点遮罩空白要能关');
   assert.match(boot, /event\.clientX >= rect\.left/, '用坐标判断落点，别用 target === dialog');
+});
+
+test('文字大小设置：本地持久化 + IPC 缩放整个页面，重启后恢复', () => {
+  const html = pc('index.html');
+  assert.match(html, /id="settingsZoomOptions"/, '设置页要有文字大小档位容器');
+  assert.match(html, /id="settingsZoomValue"/, '要显示当前百分比');
+  for (const zoom of ['0.9', '1', '1.1', '1.25', '1.5']) {
+    assert.match(html, new RegExp(`data-zoom="${zoom.replace('.', '\\.')}"`), `缺少 ${zoom} 档位`);
+  }
+
+  const state = pc('renderer/state.js');
+  assert.match(state, /UI_ZOOM_KEY: "notice-note:ui-zoom"/, '档位要存在 localStorage');
+
+  const settings = pc('renderer/settings.js');
+  assert.match(settings, /function getUiZoom\(\)/, '要有读取档位函数');
+  assert.match(settings, /function applyUiZoom\(value\)/, '要有应用档位函数');
+  assert.match(settings, /localStorage\.setItem\(UI_ZOOM_KEY, String\(next\)\)/, '选档要落本地');
+  assert.match(settings, /window\.noticeNote\?\.setUiZoom\?\.\(next\)/, '要通知主进程缩放');
+  assert.match(settings, /renderUiZoomSettings\(\);/, '打开设置要刷新当前档位');
+
+  const boot = pc('renderer/boot.js');
+  assert.match(boot, /settingsZoomOptions\?\.addEventListener\("click"/, '要绑定档位点击');
+  assert.match(boot, /applyUiZoom\(getUiZoom\(\)\);\s*\nboot\(\)/, '启动时要恢复上次选的档位');
+
+  const preload = pc('preload.js');
+  assert.match(preload, /setUiZoom: \(factor\) => ipcRenderer\.invoke\('window:set-ui-zoom', factor\)/, 'preload 要暴露 setUiZoom');
+
+  const win = pc('ipc/window.js');
+  assert.match(win, /ipcMain\.handle\('window:set-ui-zoom', \(_event, factor\) => ctx\.setUiZoom\(factor\)\)/, '要有 window:set-ui-zoom 通道');
+
+  const main = pc('main.js');
+  const fn = main.match(/function setUiZoom\(factor\)[\s\S]*?\n\}/);
+  assert.ok(fn, '主进程要有 setUiZoom');
+  assert.match(fn[0], /webContents\.setZoomFactor\(clamped\)/, '用页面缩放让 px 布局等比放大');
+  assert.match(fn[0], /UI_ZOOM_MIN/, '缩放倍数要限幅');
+  assert.match(main, /ipcContext = \{[\s\S]*?\bsetUiZoom,/, '要注入 ipcContext');
+});
+
+test('手机端 AI 判定：设置页有「测试判定」、Key 保存前清洗、鉴权失败给能看懂的提示', () => {
+  const html = app('index.html');
+  assert.match(html, /id="msetAiTestButton"/, '设置页要有「测试判定」按钮');
+
+  const settings = app('msettings.js');
+  assert.match(settings, /querySelector\('#msetAiTestButton'\)/, '要绑定测试判定按钮');
+  assert.match(settings, /findInvalidApiKeyChar\(/, '保存前要拦下混了全角/中文字符的 Key');
+  assert.match(settings, /sanitizeApiKey\(/, '保存前要剥掉粘贴带进来的空白/不可见字符');
+  assert.match(settings, /memTestAiConfig\(\)/, '测试按钮要调手机端的测试函数');
+
+  const memory = app('memory.js');
+  assert.match(memory, /async function memTestAiConfig\(/, '要有与真实判定同一路径的测试函数');
+  assert.match(memory, /explainAiJudgeAuthFailure\(result\.status, serverMessage\)/, '鉴权失败要翻译网关原话');
+  assert.match(memory, /Authorization: `Bearer \$\{cfg\.apiKey\}`/, '测试请求也要带同一个 Authorization 头');
 });

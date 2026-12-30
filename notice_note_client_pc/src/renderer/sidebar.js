@@ -280,7 +280,18 @@ function createReviewOverviewButton(text, label, kind) {
 function renderBreadcrumb() {
   breadcrumb.innerHTML = "";
   if (noteListSearch) {
-    noteListSearch.hidden = sidebarViewMode === "memory";
+    // 记忆卡也走同一个搜索框：卡片多了以后按正面 / 背面 / 类型找，比翻折叠列表快
+    noteListSearch.hidden = false;
+    if (noteSearchInput) {
+      const searchingMemory = sidebarViewMode === "memory";
+      noteSearchInput.placeholder = searchingMemory
+        ? "搜索卡片正面、背面或类型"
+        : "搜索当前目录及子目录";
+      noteSearchInput.setAttribute(
+        "aria-label",
+        searchingMemory ? "搜索记忆卡" : "搜索当前目录及子目录中的文件",
+      );
+    }
   }
 
   if (sidebarViewMode === "memory") {

@@ -72,3 +72,20 @@ test('连续 10 次原子写入后文件仍完整', async () => {
     assert.equal(parsed.text.length, 2000);
   });
 });
+
+// 记事本存 UTF-8 会带 BOM。配置里的 AI 地址和 Key 全靠这份文件，
+// 一旦被当成损坏就整体回退默认值，用户只会看到「怎么又要重填」。
+test('带 BOM 的配置文件照常读出来，不算损坏', async () => {
+  await withTempDir(async (dir) => {
+    const target = path.join(dir, 'config.json');
+    await fs.writeFile(target, `\uFEFF${JSON.stringify({ aiJudge: { apiKey: 'sk-x' } })}`, 'utf8');
+    assert.deepEqual(
+      await readJsonWithCorruptFallback(target, { default: true }),
+      { aiJudge: { apiKey: 'sk-x' } }
+    );
+    // 备份文件带 BOM 时也走同一条路（恢复路径）
+    const backup = path.join(dir, 'backup.json');
+    await fs.writeFile(`${backup}.bak`, '\uFEFF{"a":1}', 'utf8');
+    assert.deepEqual(await readJsonWithBackup(backup, {}), { a: 1 });
+  });
+});

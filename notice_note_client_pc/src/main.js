@@ -9,6 +9,8 @@ const {
   Tray,
   clipboard,
   shell,
+  session,
+  safeStorage,
   net: electronNet
 } = require('electron');
 const path = require('node:path');
@@ -84,6 +86,11 @@ const { ensureReviewFolder } = require('./lib/review-folder');
 const {
   buildDayReminderNotice
 } = require('./lib/review-reminder-policy');
+const {
+  settleExpiredReminders: settleExpiredDayReminderRecords,
+  getPendingDayReminders: collectPendingDayReminders,
+  getNextReminderDelay: computeNextReminderDelay
+} = require('./lib/day-reminders');
 const registerNotesIpc = require('./ipc/notes');
 const registerFoldersIpc = require('./ipc/folders');
 const registerFilesIpc = require('./ipc/files');
@@ -121,6 +128,7 @@ const {
 const {
   normalizeAiJudgeConfig,
   isAiJudgeConfigured,
+  explainAiJudgeAuthFailure,
   buildJudgeEndpoint,
   buildJudgeMessages,
   buildJudgePayload,
@@ -130,15 +138,38 @@ const {
   VALID_RATINGS
 } = require('./lib/ai-judge');
 const {
-  SYNC_SERVER_PORT,
-  createPairCode,
-  listLanAddresses,
-  createSyncServer
-} = require('./lib/sync-server');
-const {
-  mergeMemoryCards,
-  mergeAnswerEntries
-} = require('./lib/sync-merge');
+  ASR_MAX_BYTES,
+  ASR_MAX_DURATION_MS,
+  normalizeAsrConfig,
+  toStoredAsrConfig,
+  normalizeVoiceMimeType,
+  getVoiceExtension,
+  toBase64,
+  buildTranscribePayload,
+  buildProbeWav,
+  resolveTranscribeResult
+} = require('./lib/asr');
+const { createSyncDomain } = require('./lib/sync-domain');
+const { createSecretBox } = require('./lib/secret-box');
+const { createFolderAccess } = require('./lib/folder-access');
+const { createMarkdownAssets } = require('./lib/markdown-assets');
+const { createMobileExport } = require('./lib/mobile-export');
+const { createLibraryScanner } = require('./lib/library-scan');
+
+// 敏感字段（AI 判定 / 语音识别的 API Key）在内存里保持明文，落盘统一走 Electron
+// safeStorage：Windows DPAPI、macOS Keychain、Linux libsecret。平台不支持时
+// secret-box 会退回明文，至少不会丢配置；设置面板里用户始终看到的是解出来的原文。
+const secretBox = createSecretBox({
+  isAvailable() {
+    try {
+      return safeStorage.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  },
+  encryptString: (text) => safeStorage.encryptString(text),
+  decryptString: (buffer) => safeStorage.decryptString(buffer)
+});
 
 const NOTES_DIR_NAME = 'notes';
 const OLD_NOTE_FILE_NAME = 'notes.json';
@@ -149,6 +180,9 @@ const APP_DATA_DIR_NAME = '.notice-note';
 const NOTE_METADATA_FILE_NAME = 'metadata.json';
 const FOLDER_METADATA_FILE_NAME = 'folders.json';
 const NOTE_BACKUP_DIR_NAME = 'backups';
+// 语音作答的录音文件目录：notesPath/.memory_card/voice/，跟 answers.json 同根，
+// 切库、备份、删卡片都跟着历史走。
+const MEMORY_VOICE_DIR_NAME = 'voice';
 const OBSOLETE_MOBILE_IMAGE_CACHE_DIR_NAME = 'mobile-image-cache';
 // 日记文件夹：该文件夹（含子文件夹）内的文件只出现在「日记」Tab，不在「全部」显示
 const REVIEW_FOLDER_NAME = '.study_notice';
@@ -211,6 +245,12 @@ let memoryAnswersLoadedPath = null;
 // AI 判定配置：baseURL / key / 模型名是机器级凭据，放 config.json（userData），
 // 不进笔记库，避免备份或同步笔记库时把 key 一起带走。
 let aiJudgeConfig = normalizeAiJudgeConfig({});
+// 语音识别配置。空字段表示「继承上面的判定配置」：同一个网关、同一把 Key 是常态。
+// 存的是用户原样填写的内容（未填 = 空串），派生地址在用时才算，改判定地址会跟着变。
+let voiceAsrConfig = toStoredAsrConfig({});
+// 已落盘但还没被任何作答记录引用的录音：{ id -> { fileName, mimeType, durationMs, size } }。
+// 提交判定时按 audioId 取回元信息；重启后丢了也不要紧，文件还在、时长退回 0。
+const pendingVoiceClips = new Map();
 // 最近一次判定的「评分前卡片状态」：改判时要用它重算，
 // 否则会在已经改过的调度结果上再算一次，间隔会越改越离谱。
 // 只保留内存里的单条——结果条本来就只在刚判完时出现，重启后不需要回滚。
@@ -221,12 +261,59 @@ const unlockedFolderIds = new Set();
 let missedReminderNoticeDate = null;
 let pendingMissedReminderNotice = null;
 let quitCheckInProgress = false;
-// 局域网同步：配对码只存内存（每次生成新的），已配对 token 持久化到 config.json。
-// 服务默认关闭，用户在设置里显式开启后才监听端口。
-let syncEnabled = false;
-let syncTokens = [];
-let syncPairCode = '';
-let syncServer = null;
+// 局域网同步的开关 / 配对码 / 已配对设备 / 服务实例都由 lib/sync-domain.js 持有，
+// 这里只保留应用侧状态，落盘与界面广播通过 createSyncDomain 的依赖注入接回去。
+let syncDomain = null;
+
+// 文件夹密码 / 正文图片解析 / 手机离线快照的逻辑在各自 lib/ 模块里，
+// 这里只是把运行时状态和既有 helper 接进去；函数声明会提升，实例化阶段不会调用它们。
+const folderAccess = createFolderAccess({
+  getFolders: () => folders,
+  getUnlockedFolderIds: () => unlockedFolderIds,
+  randomBytes,
+  scryptSync,
+  timingSafeEqual
+});
+const markdownAssets = createMarkdownAssets({ path, fileURLToPath, isPathInside });
+const mobileExport = createMobileExport({
+  fs,
+  path,
+  fileURLToPath,
+  isPathInside,
+  getMimeType,
+  isRelativeMarkdownImagePath: (value) => markdownAssets.isRelativeMarkdownImagePath(value),
+  getNotesPath,
+  getNoteFileMap: () => noteFileMap,
+  getVisibleFolders,
+  getVisibleNotes,
+  getVisibleResourceFiles,
+  getFolderName: getFolderNameById,
+  getFolderPath: getFolderBreadcrumb,
+  getFolderLabel: (folder) => getFolderPathParts(folder).join(' / '),
+  isFolderProtected: (folder) => folderAccess.isFolderProtected(folder)
+});
+const libraryScanner = createLibraryScanner({
+  fs,
+  path,
+  pathToFileURL,
+  matter,
+  shouldSkipScanEntry,
+  reviewFolderName: REVIEW_FOLDER_NAME,
+  getNoteMetadataKey,
+  getLatestDateTime,
+  normalizeLoadedNote,
+  isReviewFolderId,
+  isValidReviewDate,
+  buildNoteMetadataEntry,
+  backupLegacyMarkdown,
+  markInternalNoteWrite,
+  atomicWriteFile,
+  isInternalDirectory,
+  getFolders: () => folders,
+  applyResourceMetadata
+});
+
+// 配对码有效期在 lib/sync-domain.js 里定义（30 分钟），这里不再重复维护常量。
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.notice-note.app');
@@ -268,6 +355,28 @@ function applyTitleBarOverlay(payload) {
     return false;
   }
   return true;
+}
+
+// 界面文字大小（页面缩放倍数）。限制在合理区间，防止异常值把界面缩没或撑爆。
+const UI_ZOOM_MIN = 0.8;
+const UI_ZOOM_MAX = 1.8;
+
+// 高分辨率屏下字号偏小：渲染层选定档位后，主进程对 webContents 做整体缩放。
+// 用页面缩放而不是逐条改 CSS 字号，所有 px 定义（文字/行高/间距/图标）天然等比放大。
+function setUiZoom(factor) {
+  const numeric = Number(factor);
+  const clamped = Number.isFinite(numeric)
+    ? Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, numeric))
+    : 1;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
+    return clamped;
+  }
+  try {
+    mainWindow.webContents.setZoomFactor(clamped);
+  } catch {
+    return 1;
+  }
+  return clamped;
 }
 
 // 原生 confirm/alert 关掉后 webContents 拿不回系统焦点，需要主进程主动还回去，
@@ -486,6 +595,10 @@ function getMemoryAnswerLogPath() {
   return path.join(getMemoryCardDirPath(), ANSWER_LOG_FILE_NAME);
 }
 
+function getMemoryVoiceDirPath() {
+  return path.join(getMemoryCardDirPath(), MEMORY_VOICE_DIR_NAME);
+}
+
 function getNoteMetadataPath() {
   return path.join(getAppDataPath(), NOTE_METADATA_FILE_NAME);
 }
@@ -509,13 +622,18 @@ async function loadFolderMetadata() {
 }
 
 async function saveFolderMetadata() {
-  const nextMetadata = {};
-  for (const folder of folders) {
-    const folderPath = getFolderPath(folder.id);
-    nextMetadata[getFolderMetadataKey(folderPath)] = { ...folder };
-  }
-  await atomicWriteJson(getFolderMetadataPath(), nextMetadata);
-  folderMetadata = nextMetadata;
+  let snapshot = null;
+  await queueJsonWrite(getFolderMetadataPath(), () => {
+    const nextMetadata = {};
+    for (const folder of folders) {
+      const folderPath = getFolderPath(folder.id);
+      nextMetadata[getFolderMetadataKey(folderPath)] = { ...folder };
+    }
+    snapshot = nextMetadata;
+    return nextMetadata;
+  });
+  // 写成功才更新内存，失败时保持与磁盘一致。
+  folderMetadata = snapshot;
 }
 
 async function removeObsoleteMobileImageCache() {
@@ -527,6 +645,24 @@ async function removeObsoleteMobileImageCache() {
 
 function getNoteMetadataKey(filePath) {
   return path.relative(getNotesPath(), filePath).split(path.sep).join('/');
+}
+
+// fileId → 元数据列表的索引。扫描时每篇笔记都要按 inode 找「重命名前的那条记录」，
+// 原来每个文件都 Object.values(...).find() 一遍，几千篇笔记就是 O(n²)，
+// 启动首屏会明显拖慢。索引只建一次，查找退化成 O(1)。
+function indexMetadataByFileId(metadataByPath) {
+  const index = new Map();
+  for (const item of Object.values(metadataByPath || {})) {
+    if (item && item.fileId) {
+      const list = index.get(item.fileId);
+      if (list) {
+        list.push(item);
+      } else {
+        index.set(item.fileId, [item]);
+      }
+    }
+  }
+  return index;
 }
 
 function isReviewFolderName(name) {
@@ -616,7 +752,7 @@ async function loadNoteMetadata() {
 }
 
 async function saveNoteMetadata() {
-  await atomicWriteJson(getNoteMetadataPath(), noteMetadata);
+  await queueJsonWrite(getNoteMetadataPath(), () => noteMetadata);
 }
 
 async function loadResourceMetadata() {
@@ -624,7 +760,11 @@ async function loadResourceMetadata() {
 }
 
 async function saveResourceMetadata() {
-  await saveResourceMetadataFile(getResourceMetadataFilePath(), resourceMetadata);
+  await queueJsonWrite(
+    getResourceMetadataFilePath(),
+    () => resourceMetadata,
+    saveResourceMetadataFile
+  );
 }
 
 function setResourceMetadata(filePath, file) {
@@ -635,17 +775,21 @@ function deleteResourceMetadata(filePath) {
   delete resourceMetadata[getNoteMetadataKey(filePath)];
 }
 
-function setNoteMetadata(filePath, note, fileId = null) {
-  const metadataKey = getNoteMetadataKey(filePath);
-  noteMetadata[metadataKey] = {
+function buildNoteMetadataEntry(note, fileId = null, previous = null) {
+  return {
     id: note.id,
     title: note.title,
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,
     reminders: note.reminders,
     reviewDate: typeof note.reviewDate === 'string' ? note.reviewDate : null,
-    fileId: fileId || noteMetadata[metadataKey]?.fileId || null
+    fileId: fileId || previous?.fileId || null
   };
+}
+
+function setNoteMetadata(filePath, note, fileId = null) {
+  const metadataKey = getNoteMetadataKey(filePath);
+  noteMetadata[metadataKey] = buildNoteMetadataEntry(note, fileId, noteMetadata[metadataKey]);
 }
 
 function moveNoteMetadata(oldPath, newPath) {
@@ -880,14 +1024,16 @@ async function loadConfig() {
     } else {
       notesPath = getDefaultNotesPath();
     }
-    aiJudgeConfig = normalizeAiJudgeConfig(config.aiJudge);
+    aiJudgeConfig = normalizeAiJudgeConfig(secretBox.openConfig(config.aiJudge));
+    // 兼容旧配置里的明文 Key：读出来是明文就原样用，下一次 saveConfig 会升级为密文
+    voiceAsrConfig = toStoredAsrConfig(secretBox.openConfig(config.voiceAsr));
     const syncConfig = config.sync && typeof config.sync === 'object' && !Array.isArray(config.sync)
       ? config.sync
       : {};
-    syncEnabled = syncConfig.enabled === true;
-    syncTokens = Array.isArray(syncConfig.tokens)
-      ? syncConfig.tokens.filter((item) => item && typeof item.token === 'string' && item.token)
-      : [];
+    syncDomain.hydrate({
+      enabled: syncConfig.enabled === true,
+      tokens: Array.isArray(syncConfig.tokens) ? syncConfig.tokens : []
+    });
   } else {
     notesPath = getDefaultNotesPath();
     sidebarOrder = { folders: [], notes: [], files: [] };
@@ -898,13 +1044,33 @@ async function loadConfig() {
     missedReminderNoticeDate = null;
     pendingMissedReminderNotice = null;
     aiJudgeConfig = normalizeAiJudgeConfig({});
-    syncEnabled = false;
-    syncTokens = [];
+    voiceAsrConfig = toStoredAsrConfig({});
+    syncDomain.hydrate({ enabled: false, tokens: [] });
   }
 }
 
+// 落盘串行化：卡片/作答/配置都可能被 IPC、同步合并、定时任务同时触发写盘。
+// 每个调用各自「取当前内存快照 → 原子写」，后发起的写如果先完成，
+// 就会把旧快照盖到新状态上。这里按文件排队，一次只写一个，
+// 快照在真正执行时才取，所以排队期间重复触发的写自然收敛到最后一次状态。
+const jsonWriteQueues = new Map();
+
+function queueJsonWrite(filePath, buildSnapshot, write = atomicWriteJson) {
+  const previous = jsonWriteQueues.get(filePath) || Promise.resolve();
+  const next = previous.catch(() => {}).then(() => write(filePath, buildSnapshot()));
+  jsonWriteQueues.set(filePath, next);
+  next
+    .catch(() => {})
+    .finally(() => {
+      if (jsonWriteQueues.get(filePath) === next) {
+        jsonWriteQueues.delete(filePath);
+      }
+    });
+  return next;
+}
+
 async function saveConfig() {
-  await atomicWriteJson(getConfigPath(), {
+  await queueJsonWrite(getConfigPath(), () => ({
     notesPath: getNotesPath(),
     sidebarOrder,
     reviewDayOrder,
@@ -913,10 +1079,13 @@ async function saveConfig() {
     dayRemindersMigrated,
     missedReminderNoticeDate,
     pendingMissedReminderNotice,
-    aiJudge: aiJudgeConfig,
+    // API Key 只在内存里是明文，这里统一封成 enc:v1: 密文再落盘
+    aiJudge: secretBox.sealConfig(aiJudgeConfig),
+    // 语音识别：只存用户填过的字段，空串 = 继承上面的判定配置
+    voiceAsr: secretBox.sealConfig(voiceAsrConfig),
     // 配对码不落盘：重启后必须重新生成，避免旧码长期有效
-    sync: { enabled: syncEnabled, tokens: syncTokens }
-  });
+    sync: syncDomain.getConfigSnapshot()
+  }));
 }
 
 // ---- 记忆卡（SM-2 间隔重复）------------------------------------------------
@@ -947,12 +1116,12 @@ async function ensureMemoryCardsLoaded() {
 
 async function saveMemoryCards() {
   await fs.mkdir(getMemoryCardDirPath(), { recursive: true });
-  await atomicWriteJson(getMemoryCardFilePath(), buildCardStore(memoryCards));
+  await queueJsonWrite(getMemoryCardFilePath(), () => buildCardStore(memoryCards));
 }
 
 async function saveMemorySettings() {
   await fs.mkdir(getMemoryCardDirPath(), { recursive: true });
-  await atomicWriteJson(getMemorySettingsFilePath(), memorySettings);
+  await queueJsonWrite(getMemorySettingsFilePath(), () => memorySettings);
 }
 
 // ---- 作答历史（AI 判定）--------------------------------------------------
@@ -962,6 +1131,8 @@ async function loadMemoryAnswers() {
     ratingValidator: (value) => (VALID_RATINGS.includes(value) ? value : null)
   });
   memoryAnswersLoadedPath = path.resolve(getNotesPath());
+  // 启动或换库时顺手清掉没人引用的录音（上次崩在半路、或者记录被裁掉留下的）。
+  await pruneOrphanVoiceFiles();
   return memoryAnswers;
 }
 
@@ -979,7 +1150,7 @@ async function ensureMemoryAnswersLoaded() {
 
 async function saveMemoryAnswers() {
   await fs.mkdir(getMemoryCardDirPath(), { recursive: true });
-  await atomicWriteJson(getMemoryAnswerLogPath(), memoryAnswers);
+  await queueJsonWrite(getMemoryAnswerLogPath(), () => memoryAnswers);
 }
 
 function getMemoryCardSnapshot() {
@@ -1086,6 +1257,8 @@ async function deleteMemoryCard(_event, cardId) {
   if (lastMemoryJudge && lastMemoryJudge.cardId === id) {
     lastMemoryJudge = null;
   }
+  // 卡片的作答记录没了，它们挂的录音也成了孤儿文件。
+  await pruneOrphanVoiceFiles();
   return getMemoryCardSnapshot();
 }
 
@@ -1167,6 +1340,12 @@ async function requestAiJudge(messages) {
       } catch {
         hint = text.slice(0, 200);
       }
+      // 网关的鉴权失败分两种：1001 是请求里压根没带 Key（本地 Key 为空或被清洗掉），
+      // 其余 401 才是 Key 错/过期。统一翻成能直接动手的提示。
+      const authMessage = explainAiJudgeAuthFailure(response.status, hint);
+      if (authMessage) {
+        throw createAiJudgeError('AI_UNAUTHORIZED', authMessage);
+      }
       if (response.status === 401 || response.status === 403) {
         throw createAiJudgeError('AI_UNAUTHORIZED', `API Key 无效或没有该模型权限（HTTP ${response.status}）`);
       }
@@ -1215,6 +1394,13 @@ async function judgeMemoryAnswer(_event, input = {}) {
   if (!isAiJudgeConfigured(aiJudgeConfig)) {
     throw createAiJudgeError('AI_NOT_CONFIGURED', '还没有配置 AI 判定');
   }
+  // 语音作答：录音在录音结束时就落盘了，这里只把元信息挂到这次作答上。
+  // 只认本次会话里还没提交过的录音，避免一条录音被两次作答同时引用。
+  // 校验放在调模型之前，失效的录音不必白花一次请求。
+  const audioClip = input.audioId ? pendingVoiceClips.get(String(input.audioId)) : null;
+  if (input.audioId && !audioClip) {
+    throw new Error('这段录音已经失效了，重新录一遍，或者直接写文字');
+  }
 
   // 历史只取最近的几条喂给模型，帮它判断这次是进步还是退步。
   const history = listCardAnswers(memoryAnswers, cardId, 3);
@@ -1233,17 +1419,30 @@ async function judgeMemoryAnswer(_event, input = {}) {
   const next = scheduleMemoryCard(cardBefore, judgment.rating, memorySettings, Date.now());
   memoryCards = memoryCards.map((item) => (item.id === cardId ? next : item));
 
+  // 到这里录音已经确认可用，写进这次作答的记录里。
   const entryId = randomUUID();
   memoryAnswers = appendAnswerEntry(memoryAnswers, {
     id: entryId,
     cardId,
-    kind: 'text',
+    kind: audioClip ? 'voice' : 'text',
     answer,
     rating: judgment.rating,
     reason: judgment.reason,
     source: 'ai',
+    audio: audioClip
+      ? {
+        id: audioClip.id,
+        fileName: audioClip.fileName,
+        mimeType: audioClip.mimeType,
+        durationMs: audioClip.durationMs,
+        size: audioClip.size
+      }
+      : null,
     createdAt: new Date().toISOString()
   }, Date.now());
+  if (audioClip) {
+    pendingVoiceClips.delete(audioClip.id);
+  }
   lastMemoryJudge = { cardId, cardBefore, entryId, ...answerReview };
 
   await Promise.all([saveMemoryCards(), saveMemoryAnswers()]);
@@ -1257,7 +1456,8 @@ async function judgeMemoryAnswer(_event, input = {}) {
       reason: judgment.reason,
       answer,
       source: 'ai',
-      ...answerReview
+      ...answerReview,
+      hasAudio: Boolean(audioClip)
     }
   };
 }
@@ -1320,6 +1520,53 @@ async function rejudgeMemoryAnswer(_event, input = {}) {
   };
 }
 
+// 重新回答：撤销刚判完的这一次，让用户回到问题面重答一遍。
+// 卡片按评分前的快照还原（间隔不会被叠两次），这次作答的记录和挂着的录音一起删掉；
+// 期间用户可能改过卡面内容（比如按建议答案修了背面），内容字段保留当前值，不能一起倒回去。
+async function rollbackMemoryJudge(_event, input = {}) {
+  await ensureMemoryCardsLoaded();
+  await ensureMemoryAnswersLoaded();
+  const cardId = String(input.cardId || input.id || '');
+  const card = memoryCards.find((item) => item.id === cardId);
+  if (!card) {
+    throw new Error('记忆卡不存在');
+  }
+  const context = lastMemoryJudge && lastMemoryJudge.cardId === cardId ? lastMemoryJudge : null;
+  if (!context) {
+    throw new Error('这次作答已经无法撤销，请选一档继续');
+  }
+  const contentChanged = ['front', 'back', 'mnemonic', 'types', 'createdAt']
+    .some((key) => JSON.stringify(card[key]) !== JSON.stringify(context.cardBefore[key]));
+  const restored = contentChanged
+    ? {
+      ...context.cardBefore,
+      front: card.front,
+      back: card.back,
+      mnemonic: card.mnemonic,
+      types: card.types,
+      createdAt: card.createdAt,
+      updatedAt: card.updatedAt
+    }
+    : { ...context.cardBefore };
+  memoryCards = memoryCards.map((item) => (item.id === cardId ? restored : item));
+
+  let hadVoice = false;
+  if (context.entryId) {
+    const entry = memoryAnswers.entries.find((item) => item.id === context.entryId);
+    hadVoice = Boolean(entry?.audio);
+    memoryAnswers = removeAnswerEntry(memoryAnswers, context.entryId);
+  }
+  lastMemoryJudge = null;
+
+  await Promise.all([saveMemoryCards(), saveMemoryAnswers()]);
+  // 那条作答删掉后，它挂的录音成了孤儿文件，顺手清掉。
+  if (hadVoice) {
+    await pruneOrphanVoiceFiles();
+  }
+  sendMemoryChanged();
+  return { snapshot: getMemoryCardSnapshot(), cardId };
+}
+
 async function listMemoryAnswers(_event, cardId) {
   await ensureMemoryAnswersLoaded();
   const id = String(cardId || '');
@@ -1328,7 +1575,7 @@ async function listMemoryAnswers(_event, cardId) {
   }
   return {
     cardId: id,
-    entries: listCardAnswers(memoryAnswers, id),
+    entries: listCardAnswers(memoryAnswers, id).map(withVoiceUrl),
     total: countCardAnswers(memoryAnswers, id)
   };
 }
@@ -1345,10 +1592,12 @@ async function deleteMemoryAnswer(_event, input = {}) {
     throw new Error('记录不存在');
   }
   await saveMemoryAnswers();
+  // 那条记录可能挂着录音，顺手把变成孤儿的文件清掉。
+  await pruneOrphanVoiceFiles();
   const cardId = String(input.cardId || '');
   return {
     cardId,
-    entries: cardId ? listCardAnswers(memoryAnswers, cardId) : [],
+    entries: cardId ? listCardAnswers(memoryAnswers, cardId).map(withVoiceUrl) : [],
     total: cardId ? countCardAnswers(memoryAnswers, cardId) : 0
   };
 }
@@ -1383,6 +1632,265 @@ async function testAiJudgeConnection() {
   return { ok: true, rating: result.rating, reason: result.reason, model: aiJudgeConfig.model };
 }
 
+// ---- 语音作答：录音落盘 / 转写 / 回放 ----------------------------------------
+// 录音文件落 notesPath/.memory_card/voice/<audioId>.<ext>，answers.json 里只存引用。
+// 这样切库、备份笔记库、删卡片都能连带处理录音，answers.json 也不会因为
+// base64 而膨胀几十倍（5 分钟 opus 大约 1MB，base64 之后还要再涨三分之一）。
+function getVoiceRequestConfig() {
+  return normalizeAsrConfig(voiceAsrConfig, aiJudgeConfig);
+}
+
+function getVoiceSettings() {
+  const resolved = getVoiceRequestConfig();
+  return {
+    // 原样回传用户填过的字段（空串 = 继承），设置页据此显示占位提示。
+    endpoint: voiceAsrConfig.endpoint,
+    model: voiceAsrConfig.model,
+    apiKey: voiceAsrConfig.apiKey,
+    // 实际生效的值，用来在界面上写清「现在调的是哪个地址」。
+    resolvedEndpoint: resolved.endpoint,
+    resolvedModel: resolved.model,
+    inheritsEndpoint: !voiceAsrConfig.endpoint,
+    inheritsApiKey: !voiceAsrConfig.apiKey,
+    configured: resolved.configured,
+    maxDurationMs: ASR_MAX_DURATION_MS
+  };
+}
+
+async function updateVoiceSettings(_event, input = {}) {
+  voiceAsrConfig = toStoredAsrConfig({ ...voiceAsrConfig, ...(input || {}) });
+  await saveConfig();
+  return getVoiceSettings();
+}
+
+function toVoiceBuffer(value) {
+  if (Buffer.isBuffer(value)) {
+    return value;
+  }
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value);
+  }
+  if (value instanceof ArrayBuffer) {
+    return Buffer.from(new Uint8Array(value));
+  }
+  return null;
+}
+
+// 条目的录音引用补上可播放的 file:// 地址。只给渲染层用，不落盘——
+// 地址里带着笔记库的绝对路径，换盘或换机之后就失效了。
+function withVoiceUrl(entry) {
+  if (!entry || !entry.audio || !entry.audio.fileName) {
+    return entry;
+  }
+  // 手机端录音只把元信息同步上来，文件在手机里、不在这台机器上。
+  // 这里不检查就直接给地址，历史里会多出一个点了没反应的播放器。
+  const filePath = path.join(getMemoryVoiceDirPath(), entry.audio.fileName);
+  if (!fs.existsSync(filePath)) {
+    return entry;
+  }
+  return { ...entry, audio: { ...entry.audio, url: pathToFileURL(filePath).href } };
+}
+
+// 找一段录音的元信息：先看本次刚录还没提交的，再看历史里引用过的
+// （历史里的录音也允许「重新转写」，比如上次网关抽风没转出来）。
+function findVoiceClip(audioId) {
+  const id = String(audioId || '');
+  if (!id) {
+    return null;
+  }
+  const pending = pendingVoiceClips.get(id);
+  if (pending) {
+    return pending;
+  }
+  const entry = memoryAnswers.entries.find((item) => item.audio && item.audio.id === id);
+  return entry && entry.audio ? { ...entry.audio } : null;
+}
+
+// 录音落盘。渲染层一停止录音就调这里，而不是等提交时再传：
+// 先落盘，就算后面判定失败、切卡、崩了，文件也在，回头还能捡回来。
+async function saveMemoryVoice(_event, input = {}) {
+  await ensureMemoryCardsLoaded();
+  const cardId = String(input.cardId || '');
+  if (!cardId || !memoryCards.some((card) => card.id === cardId)) {
+    throw new Error('记忆卡不存在');
+  }
+  const mimeType = normalizeVoiceMimeType(input.mimeType);
+  if (!mimeType) {
+    throw new Error('这个录音格式不认识，换台机器或换个浏览器再试');
+  }
+  const bytes = toVoiceBuffer(input.bytes);
+  if (!bytes || bytes.length === 0) {
+    throw new Error('录音是空的，再录一次');
+  }
+  if (bytes.length > ASR_MAX_BYTES) {
+    throw new Error(`录音太大（上限 ${Math.round(ASR_MAX_BYTES / 1024 / 1024)}MB）`);
+  }
+  const rawDuration = Number(input.durationMs);
+  const durationMs = Number.isFinite(rawDuration)
+    ? Math.min(Math.max(Math.round(rawDuration), 0), ASR_MAX_DURATION_MS)
+    : 0;
+
+  const id = randomUUID();
+  const fileName = `${id}.${getVoiceExtension(mimeType)}`;
+  const dir = getMemoryVoiceDirPath();
+  await fs.mkdir(dir, { recursive: true });
+  const filePath = path.join(dir, fileName);
+  if (!isPathInside(dir, filePath)) {
+    throw new Error('录音路径不合法');
+  }
+  await atomicWriteFile(filePath, bytes);
+
+  const clip = { id, fileName, mimeType, durationMs, size: bytes.length };
+  pendingVoiceClips.set(id, clip);
+  return { ...clip, url: pathToFileURL(filePath).href };
+}
+
+// 转写与「测试语音识别」共用一段请求。
+// 移动云的语音识别挂在 chat/completions 上：请求体是一个普通 chat 请求，
+// content 里放一个 { type: 'audio', audio: 'data:audio/webm;base64,...' } 的 part，
+// 回复的 choices[0].message.content 就是转写文字（不是 OpenAI 的 /audio/transcriptions）。
+// 不额外塞 language / prompt 之类的字段：少一个变量少一次被网关当成「多模态对话」的机会。
+// 成功与否交给 resolveTranscribeResult 判（纯函数，已经有单测）。
+async function requestTranscript(config, file, options = {}) {
+  const payload = buildTranscribePayload(config, {
+    base64: toBase64(file.bytes),
+    mimeType: file.mimeType
+  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), aiJudgeConfig.timeoutMs);
+  try {
+    const response = await electronNet.fetch(config.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const raw = await response.text();
+    const result = resolveTranscribeResult(response.status, raw, options);
+    if (!result.ok) {
+      throw createAiJudgeError(result.code, result.message);
+    }
+    return { status: response.status, text: result.text };
+  } catch (error) {
+    if (error.code && (String(error.code).startsWith('ASR_') || String(error.code).startsWith('AI_'))) {
+      throw error;
+    }
+    throw createAiJudgeError('ASR_REQUEST_FAILED', `语音识别接口不通：${describeJudgeFailure(error)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function transcribeMemoryVoice(_event, input = {}) {
+  const id = String(input.id || input.audioId || '');
+  if (!id) {
+    throw new Error('缺少录音 id');
+  }
+  await ensureMemoryAnswersLoaded();
+  const clip = findVoiceClip(id);
+  if (!clip) {
+    throw new Error('这段录音找不到了，重新录一遍吧');
+  }
+  const config = getVoiceRequestConfig();
+  if (!config.configured) {
+    throw createAiJudgeError('AI_NOT_CONFIGURED', '还没有配置语音识别（需要接口地址和 Key）');
+  }
+  const filePath = path.join(getMemoryVoiceDirPath(), clip.fileName);
+  const bytes = await fs.readFile(filePath);
+  const { text } = await requestTranscript(config, {
+    bytes,
+    fileName: clip.fileName,
+    mimeType: clip.mimeType
+  });
+  return { id, text };
+}
+
+async function deleteMemoryVoice(_event, input = {}) {
+  const id = String(input.id || input.audioId || '');
+  if (!id) {
+    throw new Error('缺少录音 id');
+  }
+  await ensureMemoryAnswersLoaded();
+  const used = memoryAnswers.entries.some((entry) => entry.audio && entry.audio.id === id);
+  if (used) {
+    throw new Error('这段录音已经跟着一次作答存进历史了，要删请删那条记录');
+  }
+  const clip = pendingVoiceClips.get(id);
+  if (clip) {
+    const dir = getMemoryVoiceDirPath();
+    const filePath = path.join(dir, clip.fileName);
+    if (isPathInside(dir, filePath)) {
+      await fs.rm(filePath, { force: true });
+    }
+    pendingVoiceClips.delete(id);
+    return { removed: true };
+  }
+  return { removed: false };
+}
+
+// 「测试语音识别」：发一段 0.4 秒的探测音，只确认地址 / Key / 模型能不能通到网关。
+// 探测音没有语义，转出空文本是正常的——所以这里把「通道通」和「转出文字」分开报。
+async function testAsrConnection() {
+  const config = getVoiceRequestConfig();
+  if (!config.configured) {
+    throw createAiJudgeError('AI_NOT_CONFIGURED', '请先填写接口地址和 Key');
+  }
+  const result = await requestTranscript(
+    config,
+    { bytes: buildProbeWav(), fileName: 'probe.wav', mimeType: 'audio/wav' },
+    { allowEmpty: true }
+  );
+  return {
+    ok: true,
+    status: result.status,
+    model: config.model,
+    endpoint: config.endpoint,
+    text: result.text
+  };
+}
+
+// 清理没人引用的录音文件：删条目、裁掉旧记录、删卡片、崩溃留下的半截文件都会成为孤儿。
+// 只认 answers.json 里的引用 + 还没提交的新录音，别的一律删。
+async function pruneOrphanVoiceFiles() {
+  const dir = getMemoryVoiceDirPath();
+  const keep = new Set();
+  for (const entry of memoryAnswers.entries) {
+    if (entry.audio && entry.audio.fileName) {
+      keep.add(entry.audio.fileName);
+    }
+  }
+  for (const clip of pendingVoiceClips.values()) {
+    keep.add(clip.fileName);
+  }
+  let names = [];
+  try {
+    names = await fs.readdir(dir);
+  } catch (error) {
+    // 还没有人录过音：目录不存在是正常状态
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (keep.has(name)) {
+      continue;
+    }
+    const filePath = path.join(dir, name);
+    if (!isPathInside(dir, filePath)) {
+      continue;
+    }
+    try {
+      await fs.rm(filePath, { force: true });
+      removed += 1;
+    } catch (error) {
+      console.error('清理录音失败:', name, error);
+    }
+  }
+  return removed;
+}
+
 // 密码保护目录的内容不进提醒正文：即使本次会话已解锁，通知里也不能出现标题或文件名。
 // 提醒照常触发，只报数量，用户解锁后自己看。
 function isProtectedContent(folderId) {
@@ -1410,142 +1918,12 @@ function getFolderBreadcrumb(folderId) {
   return folder ? getFolderPathParts(folder).join(' / ') : '全部笔记';
 }
 
-function createMobileNoteSummary(note) {
-  const plainContent = String(note.content || '').replace(/\s+/g, ' ').trim();
-  return {
-    id: note.id,
-    title: note.title,
-    folderId: note.folderId || null,
-    folderName: getFolderNameById(note.folderId),
-    folderPath: getFolderBreadcrumb(note.folderId),
-    fileType: note.fileType,
-    createdAt: note.createdAt,
-    updatedAt: note.updatedAt,
-    reminders: note.reminders,
-    isReviewFile: Boolean(note.isReviewFile),
-    reviewDate: isValidReviewDate(note.reviewDate) ? note.reviewDate : null,
-    preview: plainContent.slice(0, 120)
-  };
-}
-
-function createMobileFolderSummary(folder, visibleNotes) {
-  return {
-    id: folder.id,
-    name: folder.name,
-    parentId: folder.parentId || null,
-    path: getFolderPathParts(folder).join(' / '),
-    isProtected: isFolderProtected(folder),
-    // 日记文件夹（.study_notice）在 PC 侧边栏是隐藏的，手机端浏览同样要藏起来，
-    // 只供日记/提醒使用。下发标志让手机端能镜像这条可见性规则。
-    isReviewFolder: Boolean(folder.isReviewFolder),
-    // 离线包永远是明文：手机端没有密码校验能力，不能谎报「已解锁」。
-    isUnlocked: false,
-    isPlaintextExport: isFolderProtected(folder),
-    noteCount: visibleNotes.filter((note) => note.folderId === folder.id).length
-  };
-}
-
-async function createMobileExportSnapshot() {
-  const exportedFolders = getVisibleFolders();
-  const exportedNotes = getVisibleNotes();
-  const assetPaths = new Set();
-  const syncedNotes = exportedNotes.map((note) => {
-    const content = convertNoteImages(note.content || '', noteFileMap.get(note.id));
-    for (const match of content.matchAll(/mobile-image:\/\/([^)]+)/g)) {
-      assetPaths.add(decodeURIComponent(match[1].trim()));
-    }
-    return {
-      ...createMobileNoteSummary(note),
-      content
-    };
-  });
-
-  const syncedResources = getVisibleResourceFiles()
-    .filter((file) => file.canOpen)
-    .map((file) => {
-      const source = path.relative(getNotesPath(), file.path).replace(/\\/g, '/');
-      assetPaths.add(source);
-      return {
-        id: file.id,
-        name: file.name,
-        folderId: file.folderId || null,
-        folderPath: getFolderBreadcrumb(file.folderId),
-        extension: file.extension,
-        kind: file.kind,
-        typeLabel: file.typeLabel,
-        canOpen: file.canOpen,
-        size: file.size,
-        createdAt: file.createdAt,
-        updatedAt: file.updatedAt,
-        // 日记/提醒只认 .study_notice 里的日记文件；资源也要带这个标志，手机端才能镜像 PC 候选范围。
-        isReviewFile: Boolean(file.isReviewFile),
-        localAssetPath: source
-      };
-    });
-
-  const assets = [];
-  for (const source of assetPaths) {
-    const filePath = path.resolve(getNotesPath(), source);
-    if (!isPathInside(path.resolve(getNotesPath()), filePath)) {
-      continue;
-    }
-    try {
-      const stats = await fs.stat(filePath);
-      if (stats.isFile()) {
-        assets.push({
-          source,
-          size: stats.size,
-          updatedAt: stats.mtime.toISOString(),
-          mimeType: getMimeType(filePath)
-        });
-      }
-    } catch {
-      // 同步时忽略已被移动或删除的附件
-    }
-  }
-
-  return {
-    version: 1,
-    app: {
-      name: 'Notice Note',
-      generatedAt: new Date().toISOString()
-    },
-    folders: exportedFolders.map((folder) => createMobileFolderSummary(folder, exportedNotes)),
-    notes: syncedNotes,
-    resources: syncedResources,
-    assets
-  };
-}
-
-function isRelativeMarkdownImagePath(value) {
-  return Boolean(value) && !/^(?:[a-z][a-z\d+.-]*:|\/\/|\/|#)/i.test(value);
+function createMobileExportSnapshot() {
+  return mobileExport.createMobileExportSnapshot();
 }
 
 function convertNoteImages(content, noteSourcePath) {
-  const text = String(content || '');
-  const notesDir = path.resolve(getNotesPath());
-  return text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (match, alt, imageSource) => {
-    try {
-      const source = String(imageSource || '').trim();
-      let filePath;
-      if (source.startsWith('file:')) {
-        filePath = path.resolve(fileURLToPath(source));
-      } else if (noteSourcePath && isRelativeMarkdownImagePath(source)) {
-        const relativePath = decodeURIComponent(source.split(/[?#]/, 1)[0]);
-        filePath = path.resolve(path.dirname(noteSourcePath), relativePath);
-      } else {
-        return match;
-      }
-      if (!isPathInside(notesDir, filePath)) {
-        return match;
-      }
-      const relPath = path.relative(notesDir, filePath).replace(/\\/g, '/');
-      const encodedRelPath = encodeURI(relPath).replace(/\(/g, '%28').replace(/\)/g, '%29');
-      return `![${alt}](mobile-image://${encodedRelPath})`;
-    } catch {
-      return match;
-    }
-  });
+  return mobileExport.convertNoteImages(content, noteSourcePath);
 }
 
 async function exportMobilePackage() {
@@ -1633,198 +2011,69 @@ async function exportMobilePackage() {
 }
 
 // ---- 局域网同步 ----------------------------------------------------------
-// 手机在同一 WiFi 下直连本机拉数据。传输层在 lib/sync-server.js，这里只提供
-// 业务回调：清单 / 正文 / 附件解析 / 合并回传。合并规则见 lib/sync-merge.js。
+// 手机在同一 WiFi 下直连本机拉数据。HTTP 传输层在 lib/sync-server.js，
+// 领域逻辑（配对码生命周期 / 令牌 / 清单 / 附件白名单 / 回传合并）在 lib/sync-domain.js。
+// 这里只做接线：把应用状态以 getter/setter 传进去，并把变更广播给界面。
+syncDomain = createSyncDomain({
+  saveConfig,
+  emitChanged: () => sendSyncChanged(),
+  ensureMemoryCardsLoaded,
+  ensureMemoryAnswersLoaded,
+  getExportSnapshot: createMobileExportSnapshot,
+  getNotes: () => notes,
+  getResourceFiles: () => resourceFiles,
+  getNoteFileMap: () => noteFileMap,
+  getReviewDayKeyForNote: getNoteReviewDayKey,
+  getReviewDayKeyForResource: getResourceReviewDayKey,
+  getVisibleNotes,
+  convertNoteImages,
+  getMemoryCards: () => memoryCards,
+  setMemoryCards: (cards) => {
+    memoryCards = cards;
+  },
+  getMemorySettings: () => memorySettings,
+  getDayReminders: () => dayReminders,
+  getMemoryAnswers: () => memoryAnswers,
+  setMemoryAnswers: (log) => {
+    memoryAnswers = log;
+  },
+  saveMemoryCards,
+  saveMemoryAnswers,
+  emitMemoryChanged: sendMemoryChanged,
+  getNotesPath,
+  getAppDataPath,
+  isInternalDirectory
+});
 
 function sendSyncChanged() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('sync:changed', getSyncStatus());
+    mainWindow.webContents.send('sync:changed', syncDomain.getStatus());
   }
 }
 
 function getSyncStatus() {
-  return {
-    enabled: syncEnabled,
-    running: Boolean(syncServer && syncServer.isRunning()),
-    port: (syncServer && syncServer.getPort()) || SYNC_SERVER_PORT,
-    addresses: listLanAddresses().map((item) => item.address),
-    pairCode: syncPairCode,
-    devices: syncTokens.map((item) => ({
-      token: item.token,
-      device: item.device || '手机',
-      pairedAt: item.pairedAt || null
-    }))
-  };
+  return syncDomain.getStatus();
 }
 
-async function addSyncToken(token, device) {
-  syncTokens = [...syncTokens, { token, device, pairedAt: new Date().toISOString() }];
-  await saveConfig();
-  sendSyncChanged();
-}
-
-async function removeSyncDevice(token) {
-  const id = String(token || '');
-  const next = syncTokens.filter((item) => item.token !== id);
-  if (next.length === syncTokens.length) {
-    throw new Error('设备不存在或已被移除');
-  }
-  syncTokens = next;
-  await saveConfig();
-  sendSyncChanged();
-  return getSyncStatus();
-}
-
-function createSyncPairCode() {
-  syncPairCode = createPairCode();
-  sendSyncChanged();
-  return getSyncStatus();
-}
-
-// 清单 = 离线包快照去掉正文 + 回顾/记忆卡数据。正文走 /api/notes 按需拉，
-// 附件走 /api/asset 按 Range 拉，清单本身保持轻量。
-async function buildSyncManifest() {
-  await ensureMemoryCardsLoaded();
-  const snapshot = await createMobileExportSnapshot();
-  const noteById = new Map(notes.map((note) => [note.id, note]));
-  const resourceById = new Map(resourceFiles.map((file) => [file.id, file]));
-  return {
-    version: 1,
-    app: snapshot.app,
-    folders: snapshot.folders,
-    notes: snapshot.notes.map((summary) => ({
-      ...summary,
-      dayKey: getNoteReviewDayKey(noteById.get(summary.id) || summary)
-    })),
-    resources: snapshot.resources.map((summary) => ({
-      ...summary,
-      dayKey: getResourceReviewDayKey(resourceById.get(summary.id) || summary)
-    })),
-    assets: snapshot.assets,
-    review: {
-      reminders: dayReminders
-    },
-    memory: {
-      cards: memoryCards,
-      settings: memorySettings
-    }
-  };
-}
-
-async function getSyncNotesContent(query = {}) {
-  const ids = Array.isArray(query.ids) ? query.ids : [];
-  const since = typeof query.since === 'string' ? query.since : '';
-  let list = getVisibleNotes();
-  if (ids.length > 0) {
-    const wanted = new Set(ids);
-    list = list.filter((note) => wanted.has(note.id));
-  } else if (since) {
-    list = list.filter((note) => String(note.updatedAt || '') > since);
-  }
-  return {
-    notes: list.map((note) => ({
-      id: note.id,
-      updatedAt: note.updatedAt,
-      content: convertNoteImages(note.content || '', noteFileMap.get(note.id))
-    }))
-  };
-}
-
-// 附件只允许笔记库内的笔记资源，内部元数据目录（密码哈希、卡片落盘等）不暴露。
-// 例外：笔记内嵌图片存在内部目录的 notice_note_images 子目录里，属于内容而非元数据，单独放行。
-function resolveSyncAsset(relPath) {
-  if (typeof relPath !== 'string' || !relPath) {
-    return null;
-  }
-  const root = path.resolve(getNotesPath());
-  const absolute = path.resolve(root, relPath);
-  if (!isPathInside(root, absolute)) {
-    return null;
-  }
-  const imageRoot = path.resolve(getAppDataPath(), IMAGE_ASSET_DIR_NAME);
-  if (isPathInside(imageRoot, absolute)) {
-    return absolute;
-  }
-  const segments = path.relative(root, absolute).split(/[\\/]/);
-  if (segments.some((segment) => isInternalDirectory(segment))) {
-    return null;
-  }
-  return absolute;
-}
-
-// 手机回传：卡片调度 + 作答历史 + 日记状态。合并只在这里跑一次，
-// 手机随后拉清单照单全收，两端不会各算各的。
-async function applySyncMerge(payload = {}) {
-  await ensureMemoryCardsLoaded();
-  await ensureMemoryAnswersLoaded();
-  const result = { ok: true };
-
-  const cardMerge = mergeMemoryCards(memoryCards, payload.cards);
-  if (cardMerge.stats.adoptedFromPhone > 0) {
-    memoryCards = cardMerge.cards;
-    await saveMemoryCards();
-    sendMemoryChanged();
-  }
-  result.cards = cardMerge.stats;
-
-  const answerMerge = mergeAnswerEntries(memoryAnswers.entries, payload.answers);
-  if (answerMerge.stats.addedFromPhone > 0) {
-    memoryAnswers = normalizeAnswerLog(answerMerge.entries, {
-      ratingValidator: (value) => (VALID_RATINGS.includes(value) ? value : null)
-    });
-    await saveMemoryAnswers();
-    sendMemoryChanged();
-  }
-  result.answers = answerMerge.stats;
-
-  return result;
-}
-
+// 以下包装函数供 IPC 注册与启动流程调用；实现全部在 lib/sync-domain.js。
 async function startSyncServer() {
-  if (syncServer && syncServer.isRunning()) {
-    return getSyncStatus();
-  }
-  const server = createSyncServer({
-    port: SYNC_SERVER_PORT,
-    getPairCode: () => syncPairCode,
-    getTokens: () => syncTokens.map((item) => item.token),
-    addToken: addSyncToken,
-    getManifest: buildSyncManifest,
-    getNotesContent: getSyncNotesContent,
-    resolveAsset: resolveSyncAsset,
-    applyMerge: applySyncMerge
-  });
-  await server.start();
-  syncServer = server;
-  return getSyncStatus();
+  return syncDomain.start();
 }
 
 async function stopSyncServer() {
-  if (!syncServer) {
-    return;
-  }
-  const server = syncServer;
-  syncServer = null;
-  await server.stop();
+  return syncDomain.stop();
 }
 
 async function setSyncEnabled(enabled) {
-  syncEnabled = Boolean(enabled);
-  if (syncEnabled) {
-    try {
-      await startSyncServer();
-    } catch (error) {
-      syncEnabled = false;
-      await saveConfig();
-      throw new Error(`同步服务启动失败：${error.message}（端口 ${SYNC_SERVER_PORT} 可能被占用）`);
-    }
-  } else {
-    await stopSyncServer();
-    syncPairCode = '';
-  }
-  await saveConfig();
-  sendSyncChanged();
-  return getSyncStatus();
+  return syncDomain.setEnabled(enabled);
+}
+
+async function removeSyncDevice(token) {
+  return syncDomain.removeDevice(token);
+}
+
+function createSyncPairCode() {
+  return syncDomain.createPairCode();
 }
 
 function writeStreamChunk(stream, chunk) {
@@ -2106,7 +2355,7 @@ async function createFolder(_event, name, parentId) {
     throw error;
   }
   sendFoldersChanged();
-  return folder;
+  return sanitizeFolderForClient(folder);
 }
 
 async function renameFolder(_event, folderId, newName) {
@@ -2149,7 +2398,7 @@ async function renameFolder(_event, folderId, newName) {
 
   sendFoldersChanged();
   await refreshAfterFolderStructureChange();
-  return folder;
+  return sanitizeFolderForClient(folder);
 }
 
 async function deleteFolder(_event, folderId) {
@@ -2186,6 +2435,7 @@ async function deleteFolder(_event, folderId) {
   }
   notes = notes.filter((note) => !deletedFolderIds.has(note.folderId));
   folders = folders.filter((item) => !deletedFolderIds.has(item.id));
+  cleanupUnlockedFolders();
   await saveFolderMetadata();
 
   if (notes.length === 0) {
@@ -2196,7 +2446,8 @@ async function deleteFolder(_event, folderId) {
 
   sendFoldersChanged();
   await refreshAfterFolderStructureChange();
-  return folders;
+  // 不再把内部文件夹对象（含密码哈希/盐）直接回传渲染层。
+  return getVisibleFolders();
 }
 
 function getFolderPathParts(folder) {
@@ -2214,82 +2465,41 @@ function getStableFolderId(folderPath) {
   return `path:${relativePath.toLocaleLowerCase('zh-CN')}`;
 }
 
+// 文件夹密码与可见性实现在 lib/folder-access.js；这里保留同名包装，调用方无感。
 function getFolderById(folderId) {
-  return folders.find((folder) => folder.id === folderId) || null;
+  return folderAccess.getFolderById(folderId);
 }
 
 function isFolderProtected(folder) {
-  return Boolean(folder?.passwordHash && folder?.passwordSalt);
+  return folderAccess.isFolderProtected(folder);
 }
 
 function sanitizeFolderForClient(folder, unlockedSet = unlockedFolderIds) {
-  return {
-    id: folder.id,
-    name: folder.name,
-    parentId: folder.parentId || null,
-    createdAt: folder.createdAt,
-    isReviewFolder: Boolean(folder.isReviewFolder),
-    isProtected: isFolderProtected(folder),
-    isUnlocked: unlockedSet.has(folder.id)
-  };
+  return folderAccess.sanitizeFolderForClient(folder, unlockedSet);
 }
 
 function hashFolderPassword(password, salt = randomBytes(16).toString('hex')) {
-  const normalizedPassword = String(password || '');
-  return {
-    salt,
-    hash: scryptSync(normalizedPassword, salt, 64).toString('hex')
-  };
+  return folderAccess.hashFolderPassword(password, salt);
 }
 
 function verifyFolderPassword(folder, password) {
-  if (!isFolderProtected(folder)) {
-    return true;
-  }
-  const expected = Buffer.from(folder.passwordHash, 'hex');
-  const actual = Buffer.from(hashFolderPassword(password, folder.passwordSalt).hash, 'hex');
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
+  return folderAccess.verifyFolderPassword(folder, password);
 }
 
 function getLockedFolderForFolderId(folderId, unlockedSet = unlockedFolderIds, includeSelf = true) {
-  let current = folderId ? getFolderById(folderId) : null;
-  while (current) {
-    const isSelf = current.id === folderId;
-    if ((includeSelf || !isSelf) && isFolderProtected(current) && !unlockedSet.has(current.id)) {
-      return current;
-    }
-    current = current.parentId ? getFolderById(current.parentId) : null;
-  }
-  return null;
+  return folderAccess.getLockedFolderForFolderId(folderId, unlockedSet, includeSelf);
 }
 
 function assertFolderAccessible(folderId, unlockedSet = unlockedFolderIds) {
-  const lockedFolder = getLockedFolderForFolderId(folderId, unlockedSet, true);
-  if (!lockedFolder) {
-    return;
-  }
-  const error = new Error(`文件夹「${lockedFolder.name}」受应用内密码保护，请先输入密码`);
-  error.code = 'FOLDER_LOCKED';
-  error.folderId = lockedFolder.id;
-  error.folderName = lockedFolder.name;
-  throw error;
+  return folderAccess.assertFolderAccessible(folderId, unlockedSet);
 }
 
 function assertFolderTargetAccessible(folderId) {
-  if (folderId && !getFolderById(folderId)) {
-    throw new Error('目标文件夹不存在');
-  }
-  assertFolderAccessible(folderId);
-}
-
-function isFolderVisibleToClient(folder, unlockedSet = unlockedFolderIds) {
-  return !getLockedFolderForFolderId(folder.parentId, unlockedSet, true);
+  return folderAccess.assertFolderTargetAccessible(folderId);
 }
 
 function getVisibleFolders(unlockedSet = unlockedFolderIds) {
-  return folders
-    .filter((folder) => isFolderVisibleToClient(folder, unlockedSet))
-    .map((folder) => sanitizeFolderForClient(folder, unlockedSet));
+  return folderAccess.getVisibleFolders(unlockedSet);
 }
 
 function createClientNote(note) {
@@ -2348,7 +2558,6 @@ async function performLoadNotes() {
   }
 
   const notesDir = getNotesPath();
-  let shouldCreateInitialFile = false;
   await loadNoteMetadata();
 
   // 检查是否有旧的 notes.json 需要迁移（默认路径和自定义路径）
@@ -2372,13 +2581,21 @@ async function performLoadNotes() {
   const previousNotes = notes;
   const previousNoteFileMap = noteFileMap;
   const storedMetadataByPath = noteMetadata;
+  // 扫描结果先写进独立的容器，全部读完再一次性替换内存状态。
+  // 之前是先把 notes 清空再边扫边 push，渲染层在这个窗口里刷新会看到空列表（甚至丢笔记）。
+  const scanned = { notes: [], noteFileMap: new Map(), metadata: {} };
   try {
-    notes = [];
-    noteFileMap = new Map();
-    noteMetadata = {};
-
     // 递归扫描目录
-    await scanDirectory(notesDir, null, storedMetadataByPath, new Set());
+    await scanDirectory(
+      notesDir,
+      null,
+      storedMetadataByPath,
+      { claimed: new Set(), byFileId: indexMetadataByFileId(storedMetadataByPath) },
+      scanned
+    );
+    notes = scanned.notes;
+    noteFileMap = scanned.noteFileMap;
+    noteMetadata = scanned.metadata;
     // 元数据读写与正文读取分开：内容没变就不要每次刷新都全量写一次盘。
     // 用排序后的键做稳定比较，避免对象键顺序差异造成误判。
     const stableMetadata = (value) => JSON.stringify(
@@ -2396,16 +2613,9 @@ async function performLoadNotes() {
       noteFileMap = previousNoteFileMap;
       return;
     }
-    shouldCreateInitialFile = true;
     notes = [];
     noteFileMap = new Map();
     noteMetadata = storedMetadataByPath;
-  }
-
-  if (notes.length === 0 && shouldCreateInitialFile) {
-    const note = createEmptyNote();
-    notes.push(note);
-    await saveNote(note);
   }
 
   if (notes.length === 0) {
@@ -2418,160 +2628,16 @@ async function performLoadNotes() {
   cleanupUnlockedFolders();
 }
 
-async function scanDirectory(dirPath, folderId, storedMetadataByPath, claimedMetadataIds) {
-  const entries = await fs.readdir(dirPath, { withFileTypes: true });
-
-  for (const entry of entries) {
-    const fullPath = path.join(dirPath, entry.name);
-    const fileExtension = path.extname(entry.name).toLowerCase();
-
-    // R9：点文件（.hidden.md / .temp.txt 等）不是用户笔记，不能进资料库。
-    if (entry.isFile() && shouldSkipScanEntry(entry.name, false, REVIEW_FOLDER_NAME)) {
-      continue;
-    }
-
-    if (entry.isFile() && ['.md', '.txt', '.json'].includes(fileExtension)
-      && entry.name !== '.folder.json') {
-      const metadataKey = getNoteMetadataKey(fullPath);
-      try {
-        const raw = await fs.readFile(fullPath, 'utf8');
-        const stats = await fs.stat(fullPath);
-        const parsed = fileExtension === '.md' ? matter(raw) : { data: {}, content: raw };
-        const isLegacyNote = fileExtension === '.md' && Boolean(parsed.data.id
-          && parsed.data.title
-          && parsed.data.createdAt
-          && parsed.data.updatedAt
-          && Array.isArray(parsed.data.reminders));
-        const fileId = Number(stats.ino) > 0 ? String(stats.ino) : null;
-        const metadataByPath = storedMetadataByPath[metadataKey];
-        const metadataByFileId = fileId
-          ? Object.values(storedMetadataByPath).find((item) => {
-            return item.fileId === fileId && !claimedMetadataIds.has(item.id);
-          })
-          : null;
-        const storedMetadata = metadataByPath || metadataByFileId || {};
-        const wasRenamedExternally = !metadataByPath && Boolean(metadataByFileId);
-        if (storedMetadata.id) {
-          claimedMetadataIds.add(storedMetadata.id);
-        }
-        const fileTitle = path.basename(entry.name, path.extname(entry.name));
-        const noteData = {
-          ...(isLegacyNote ? parsed.data : {}),
-          ...storedMetadata,
-          title: wasRenamedExternally
-            ? fileTitle
-            : storedMetadata.title || (isLegacyNote ? parsed.data.title : null) || fileTitle,
-          content: isLegacyNote ? parsed.content : raw,
-          fileType: fileExtension.slice(1),
-          folderId,
-          createdAt: storedMetadata.createdAt
-            || (isLegacyNote ? parsed.data.createdAt : null)
-            || stats.birthtime.toISOString(),
-          updatedAt: getLatestDateTime(
-            storedMetadata.updatedAt,
-            isLegacyNote ? parsed.data.updatedAt : null,
-            stats.mtime.toISOString()
-          )
-        };
-        const normalizedNote = normalizeLoadedNote(noteData);
-        normalizedNote.isReviewFile = isReviewFolderId(folderId);
-        normalizedNote.reviewDate = isValidReviewDate(storedMetadata.reviewDate)
-          ? storedMetadata.reviewDate
-          : null;
-        notes.push(normalizedNote);
-        noteFileMap.set(normalizedNote.id, fullPath);
-        setNoteMetadata(fullPath, normalizedNote, fileId);
-
-        if (isLegacyNote) {
-          await backupLegacyMarkdown(fullPath, raw);
-          markInternalNoteWrite(fullPath, parsed.content);
-          await atomicWriteFile(fullPath, parsed.content, { encoding: 'utf8' });
-          await fs.utimes(fullPath, stats.atime, stats.mtime);
-        }
-      } catch (error) {
-        if (storedMetadataByPath[metadataKey]) {
-          noteMetadata[metadataKey] = storedMetadataByPath[metadataKey];
-        }
-        console.error(`读取笔记文件失败: ${entry.name}`, error);
-      }
-    } else if (entry.isDirectory() && !isInternalDirectory(entry.name)) {
-      // 查找对应的文件夹记录
-      const folder = folders.find(f => f.name === entry.name && f.parentId === folderId);
-      if (folder) {
-        await scanDirectory(fullPath, folder.id, storedMetadataByPath, claimedMetadataIds);
-      }
-    }
-  }
-}
-
-function classifyResourceFile(extension) {
-  if (extension === '.pdf') {
-    return { kind: 'pdf', typeLabel: 'PDF', canOpen: true };
-  }
-  if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg'].includes(extension)) {
-    return { kind: 'image', typeLabel: extension.slice(1).toUpperCase(), canOpen: true };
-  }
-  if (['.docx', '.doc'].includes(extension)) {
-    return { kind: 'word', typeLabel: extension === '.doc' ? 'DOC' : 'WORD', canOpen: true };
-  }
-  if (extension === '.xlsx') {
-    return { kind: 'spreadsheet', typeLabel: 'EXCEL', canOpen: true };
-  }
-  if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(extension)) {
-    return { kind: 'archive', typeLabel: extension.slice(1).toUpperCase(), canOpen: false };
-  }
-  return {
-    kind: 'other',
-    typeLabel: extension ? extension.slice(1).toUpperCase() : 'FILE',
-    canOpen: false
-  };
+// 扫描实现在 lib/library-scan.js；这里只把运行时状态接进去。
+async function scanDirectory(dirPath, folderId, storedMetadataByPath, scanContext, scanned) {
+  return libraryScanner.scanNotes(dirPath, folderId, storedMetadataByPath, scanContext, scanned);
 }
 
 async function scanResourceDirectory(dirPath, folderId) {
-  const entries = await fs.readdir(dirPath, { withFileTypes: true });
-
-  for (const entry of entries) {
-    const fullPath = path.join(dirPath, entry.name);
-    const extension = path.extname(entry.name).toLowerCase();
-
-    // 点文件（.DS_Store / .gitignore 等）不是用户资料，不能进资源列表和日历。
-    if (entry.isFile() && shouldSkipScanEntry(entry.name, false, REVIEW_FOLDER_NAME)) {
-      continue;
-    }
-
-    if (entry.isFile()
-      && !['.md', '.txt', '.json'].includes(extension)
-      && entry.name !== '.folder.json') {
-      try {
-        const stats = await fs.stat(fullPath);
-        const type = classifyResourceFile(extension);
-        const scanned = {
-          id: fullPath,
-          name: entry.name,
-          path: fullPath,
-          fileUrl: pathToFileURL(fullPath).href,
-          folderId,
-          extension,
-          ...type,
-          size: stats.size,
-          createdAt: stats.birthtime.toISOString(),
-          updatedAt: stats.mtime.toISOString(),
-          isReviewFile: isReviewFolderId(folderId)
-        };
-        // 归天日期从落盘元数据回填，刷新/移动/重启后不丢。
-        resourceFiles.push(
-          applyResourceMetadata(scanned, resourceMetadata, getNoteMetadataKey(fullPath))
-        );
-      } catch (error) {
-        console.error(`读取资源文件失败: ${entry.name}`, error);
-      }
-    } else if (entry.isDirectory() && !shouldSkipScanEntry(entry.name, true, REVIEW_FOLDER_NAME)) {
-      const folder = folders.find((item) => item.name === entry.name && item.parentId === folderId);
-      if (folder) {
-        await scanResourceDirectory(fullPath, folder.id);
-      }
-    }
-  }
+  return libraryScanner.scanResources(dirPath, folderId, {
+    files: resourceFiles,
+    metadata: resourceMetadata
+  });
 }
 
 async function loadPdfFiles() {
@@ -3442,23 +3508,10 @@ async function upsertNote(_event, input) {
 // 收集笔记正文里指向「应用内图片资产目录」的本地图片。
 // 外部 file:// 图片与相对路径图片不属于我们生成的资产，不能删。
 function extractLocalImageAssets(content) {
-  const root = path.resolve(getAppDataPath(), IMAGE_ASSET_DIR_NAME);
-  const result = new Set();
-  for (const match of String(content || '').matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) {
-    const source = String(match[1] || '').trim();
-    if (!source.startsWith('file:')) {
-      continue;
-    }
-    try {
-      const filePath = path.resolve(fileURLToPath(source));
-      if (isPathInside(root, filePath)) {
-        result.add(filePath);
-      }
-    } catch {
-      // 非法的 file URL 忽略
-    }
-  }
-  return [...result];
+  return markdownAssets.extractLocalImageAssets(
+    content,
+    path.resolve(getAppDataPath(), IMAGE_ASSET_DIR_NAME)
+  );
 }
 
 // 删除笔记后，把它引用过、且已无任何笔记引用的图片移到回收站。
@@ -3672,13 +3725,6 @@ function formatDayKeyShort(dayKey) {
   return `${Number(month)}月${Number(day)}日`;
 }
 
-function getDayReminderDueTime(record) {
-  const timePart = typeof record.time === 'string' ? record.time.slice(11, 16) : '';
-  const slot = /^\d{2}:\d{2}$/.test(timePart) ? timePart : DAILY_REMINDER_TIMES[0];
-  const parsed = new Date(`${record.date}T${slot}:00`);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
 // 一次性迁移：把旧的单篇提醒按「内容天 + 提醒日」归并成天级记录，保留已触发状态避免重复弹
 async function migrateRemindersToDays() {
   if (dayRemindersMigrated) {
@@ -3815,15 +3861,12 @@ function getReviewDayContent(dayKey, { includeProtected = false } = {}) {
 }
 
 function getPendingDayReminders() {
-  const now = new Date();
-  const todayKey = toLocalDateKey(now);
-  return dayReminders.filter((record) => {
-    if (record.done || record.date !== todayKey) {
-      return false;
-    }
-    const due = getDayReminderDueTime(record);
-    return due && due <= now;
-  });
+  return collectPendingDayReminders(
+    dayReminders,
+    toLocalDateKey(new Date()),
+    Date.now(),
+    DAILY_REMINDER_TIMES[0]
+  );
 }
 
 async function markDayReminderFired(record) {
@@ -3837,18 +3880,12 @@ async function markDayReminderFired(record) {
  */
 async function settleExpiredReminders() {
   const today = toLocalDateKey(new Date());
-  let changed = false;
-  const missedDayKeys = [];
-  for (const record of dayReminders) {
-    if (record.done || !record.date || record.date >= today) {
-      continue;
-    }
-    const due = getDayReminderDueTime(record);
-    record.done = true;
-    record.firedAt = due ? due.toISOString() : new Date().toISOString();
-    missedDayKeys.push(record.dayKey);
-    changed = true;
-  }
+  const { changed, missedDayKeys } = settleExpiredDayReminderRecords(
+    dayReminders,
+    today,
+    Date.now(),
+    DAILY_REMINDER_TIMES[0]
+  );
   if (!changed) {
     return false;
   }
@@ -3975,19 +4012,12 @@ async function fireDueReminders() {
 }
 
 function getNextReminderDelay() {
-  const now = Date.now();
-  const futureTimes = dayReminders
-    .filter((record) => !record.done)
-    .map((record) => getDayReminderDueTime(record))
-    .filter((due) => due && due.getTime() > now)
-    .map((due) => due.getTime())
-    .sort((a, b) => a - b);
-
-  if (futureTimes.length === 0) {
-    return REMINDER_CHECK_INTERVAL;
-  }
-
-  return Math.max(1000, Math.min(futureTimes[0] - now, REMINDER_CHECK_INTERVAL));
+  return computeNextReminderDelay(
+    dayReminders,
+    Date.now(),
+    REMINDER_CHECK_INTERVAL,
+    DAILY_REMINDER_TIMES[0]
+  );
 }
 
 function scheduleReminderCheck() {
@@ -4076,6 +4106,18 @@ async function migrateImageAssetDir() {
 }
 
 app.whenReady().then(async () => {
+  // 语音作答要录音，而 Electron 默认对 getUserMedia 的权限请求一律拒绝。
+  // 这里只放行「媒体采集且只要音频」，其余权限（摄像头、通知、地理位置…）继续拒绝。
+  const defaultSession = session.defaultSession;
+  defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    if (permission !== 'media') {
+      callback(false);
+      return;
+    }
+    const types = Array.isArray(details && details.mediaTypes) ? details.mediaTypes : [];
+    callback(types.length === 0 || types.includes('audio'));
+  });
+  defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === 'media');
 
   await loadConfig();
   await saveConfig();
@@ -4091,7 +4133,7 @@ app.whenReady().then(async () => {
   // 启动时先结算过期提醒，保证渲染进程第一次拉列表时状态就是对的。
   await settleExpiredReminders();
   // 局域网同步按上次的开关自动恢复；失败只记日志，不阻塞应用启动。
-  if (syncEnabled) {
+  if (syncDomain.getEnabled()) {
     startSyncServer().catch((error) => {
       console.error('局域网同步自动启动失败:', error);
     });
@@ -4105,6 +4147,7 @@ app.whenReady().then(async () => {
     clipboard,
     shell,
     applyTitleBarOverlay,
+    setUiZoom,
     refocusMainWindow,
     nativeImage: require('electron').nativeImage,
     fs,
@@ -4130,6 +4173,7 @@ app.whenReady().then(async () => {
     deleteResourceMetadataTree,
     getVisibleNotes,
     getVisibleFolders,
+    sanitizeFolderForClient,
     getVisiblePdfFiles,
     getVisibleResourceFiles,
     createClientNote,
@@ -4199,11 +4243,19 @@ app.whenReady().then(async () => {
     // AI 判定与作答历史
     judgeMemoryAnswer,
     rejudgeMemoryAnswer,
+    rollbackMemoryJudge,
     listMemoryAnswers,
     deleteMemoryAnswer,
     getAiJudgeSettings,
     updateAiJudgeSettings,
     testAiJudgeConnection,
+    // 语音作答：录音落盘、转写、删除，以及语音识别接口配置
+    saveMemoryVoice,
+    transcribeMemoryVoice,
+    deleteMemoryVoice,
+    getVoiceSettings,
+    updateVoiceSettings,
+    testAsrConnection,
     // 局域网同步
     getSyncStatus,
     setSyncEnabled,

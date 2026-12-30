@@ -72,6 +72,9 @@
       return { card: base, scheduleFrom: 'pc', changed: false };
     }
     const merged = { ...base };
+    // mnemonicDirty 只是「手机改过、还没被采纳」的一次性标记：合并完成后必须清掉。
+    // 否则它会跟着卡片回到手机并在下次同步时继续自称「改过」，把 PC 后来的助记覆盖回去。
+    delete merged.mnemonicDirty;
     let changed = false;
 
     // 助记：手机端也能写。只有手机明确改过（mnemonicDirty 标记）才采纳，

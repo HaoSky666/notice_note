@@ -14,6 +14,9 @@ const {
   AI_JUDGE_BACK_NOTE_MAX_LENGTH,
   VALID_RATINGS,
   AiJudgeParseError,
+  sanitizeApiKey,
+  findInvalidApiKeyChar,
+  explainAiJudgeAuthFailure,
   normalizeAiJudgeConfig,
   isAiJudgeConfigured,
   buildJudgeEndpoint,
@@ -43,9 +46,51 @@ test('normalizeAiJudgeConfig 把超时夹在合理区间，非法值回默认', 
   assert.equal(normalizeAiJudgeConfig({ timeoutMs: 8000 }).timeoutMs, 8000);
 });
 
-test('apiKey 里的斜杠必须保留：千帆的 key 形如 bce-v3/<标识>/<摘要>', () => {
+test('默认端点是移动云的完整 endpoint，模型名大小写按官方写法', () => {
+  // 移动云 CMT 网关给的就是完整 /chat/completions 地址，默认值直接存整条，
+  // 免得用户复制来的 endpoint 被再拼一次。
+  assert.equal(AI_JUDGE_DEFAULT_BASE_URL, 'https://moma.cmecloud.cn/cmt/v1/chat/completions');
+  assert.equal(AI_JUDGE_DEFAULT_MODEL, 'DeepSeek-V4.1-Flash');
+  assert.equal(buildJudgeEndpoint(AI_JUDGE_DEFAULTS.baseUrl), AI_JUDGE_DEFAULT_BASE_URL);
+});
+
+test('apiKey 里的斜杠必须保留：有的网关 key 形如 bce-v3/<标识>/<摘要>', () => {
   const key = 'bce-v3/FAKEKEYFORTEST/0123456789abcdef';
   assert.equal(normalizeAiJudgeConfig({ apiKey: `  ${key}  ` }).apiKey, key);
+});
+
+test('粘贴带进来的换行/空格/零宽字符要在保存时剥掉，否则手机上 Authorization 头会失效', () => {
+  const key = 'sk-test/abc-123';
+  assert.equal(sanitizeApiKey(`  ${key}\n`), key);
+  assert.equal(sanitizeApiKey(`sk-test\r\nabc-123`), 'sk-testabc-123');
+  assert.equal(sanitizeApiKey(`sk-test\u200b abc-123\ufeff`), 'sk-testabc-123');
+  assert.equal(sanitizeApiKey(`sk-test\u3000abc-123`), 'sk-testabc-123');
+  assert.equal(normalizeAiJudgeConfig({ apiKey: `sk-test\n abc-123` }).apiKey, 'sk-testabc-123');
+  assert.equal(sanitizeApiKey(null), '');
+});
+
+test('Key 里混进中文或全角字符要能定位，交给设置页提示重贴', () => {
+  assert.equal(findInvalidApiKeyChar('sk-test/abc-123'), null);
+  assert.equal(findInvalidApiKeyChar('  sk-test  \n'), null, '空白会被清洗，不算非法字符');
+  const bad = findInvalidApiKeyChar('sk-test，abc');
+  assert.deepEqual(bad, { index: 7, char: '，' });
+  assert.equal(findInvalidApiKeyChar('sk－test')?.char, '－');
+});
+
+test('网关鉴权失败翻译成能直接动手的提示：1001 是没带 Key，401 才是 Key 不对', () => {
+  const missing = explainAiJudgeAuthFailure(
+    401,
+    'Authentication parameter not received in Header, unable to authenticate'
+  );
+  assert.match(missing, /没带上 API Key/);
+  assert.match(missing, /重新粘贴/);
+
+  const expired = explainAiJudgeAuthFailure(401, 'token expired or incorrect');
+  assert.match(expired, /无效或已过期/);
+
+  // 不认识的错误交回调用方，用网关原话兜底
+  assert.equal(explainAiJudgeAuthFailure(500, 'internal error'), '');
+  assert.equal(explainAiJudgeAuthFailure(429, 'rate limit exceeded'), '');
 });
 
 test('isAiJudgeConfigured 要求 key、端点、模型三样齐全且开关打开', () => {

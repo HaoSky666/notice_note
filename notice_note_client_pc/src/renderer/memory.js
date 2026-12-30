@@ -96,12 +96,18 @@ function memoryStudyMetaText(card, now = Date.now()) {
   return `${memoryStateText(card)} · ${memoryGapText(card, now)}${typeSuffix}`;
 }
 
-// 侧栏条目：「全部」视图里把类型带上，已按类型筛选时不重复显示同一个后缀
+// 侧栏条目右侧的到期文案：新卡左侧状态已经写着「新卡」，不再重复「未开始」；
+// 其余卡片只留「现在 / 22 天 / 10 分钟」。到期时由 is-due 标成强调色。
 function memorySidebarMetaText(card, now = Date.now()) {
-  const typeSuffix = !memoryTypeFilter && card.types?.length
-    ? ` · ${card.types.join("、")}`
-    : "";
-  return `${memoryStateText(card)} · ${memoryGapText(card, now)}${typeSuffix}`;
+  if (!card || card.state === "new") {
+    return "";
+  }
+  return memoryGapText(card, now);
+}
+
+// 侧栏条目是否到点：和显示的文案同源，避免界面说「现在」却没有高亮。
+function isMemorySidebarGapDue(card, now = Date.now()) {
+  return Boolean(card) && card.state !== "new" && memoryGapText(card, now) === "现在";
 }
 
 function getMemoryQueueIds() {
@@ -188,6 +194,7 @@ function syncMemoryDueText(now) {
     if (meta.textContent !== text) {
       meta.textContent = text;
     }
+    meta.classList.toggle("is-due", isMemorySidebarGapDue(card, now));
   }
 }
 
@@ -690,6 +697,9 @@ function renderMemoryAnswerZone(card) {
     memoryAnswerHint.classList.remove("is-error");
     memoryAnswerHint.hidden = false;
   }
+  // 录音按卡片隔离：切卡收掉上一张没提交的；同一张卡重渲染则保留手上这段。
+  resetMemoryVoiceForCard(card.id);
+  renderMemoryVoiceUi();
 }
 
 // 作答框随内容长高：写长答案不用一直手动拖，也免得答案被框口切掉。
@@ -723,6 +733,326 @@ function focusMemoryAnswerInput() {
   }, 0);
 }
 
+// ---- 语音作答：录音 → 落盘 → 转写 → 回听 ------------------------------------
+// 录音用 MediaRecorder（Electron 里就是 Chromium 自带的 opus 编码），说完点一下停止，
+// 立刻把文件交给主进程落盘换 audioId；转写失败也不影响提交——手写整段照样能判，
+// 录音只是多出来的一个入口，不是必经之路。
+// 格式顺序跟 lib/asr.js 的 VOICE_MIME_CANDIDATES 保持一致（那边负责白名单与扩展名）。
+const MEMORY_VOICE_MIME_CANDIDATES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/ogg;codecs=opus",
+  "audio/mp4"
+];
+const MEMORY_VOICE_MAX_MS = 5 * 60 * 1000;
+
+let memoryVoiceRecorder = null;
+let memoryVoiceStream = null;
+let memoryVoiceChunks = [];
+let memoryVoiceStartedAt = 0;
+let memoryVoiceTickTimer = null;
+let memoryVoiceClip = null;
+let memoryVoiceBlobUrl = "";
+let memoryVoiceCardId = null;
+let memoryVoiceRecording = false;
+let memoryVoiceTranscribing = false;
+
+function formatMemoryVoiceTime(ms) {
+  const total = Math.max(0, Math.round(Number(ms) || 0) / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = Math.floor(total % 60);
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function setMemoryVoiceStatus(text, tone) {
+  if (!memoryVoiceStatus) {
+    return;
+  }
+  memoryVoiceStatus.textContent = text || "";
+  memoryVoiceStatus.dataset.tone = text ? tone || "" : "";
+}
+
+// 录音按钮 / 计时 / 预览条的统一渲染。状态都在上面那几个变量里，
+// 这里只负责把 DOM 凑成当前状态该有的样子。
+function renderMemoryVoiceUi() {
+  if (!memoryVoiceRecordButton) {
+    return;
+  }
+  const busy = memoryVoiceTranscribing;
+  const hasClip = Boolean(memoryVoiceClip);
+  memoryVoiceRecordButton.disabled = busy;
+  memoryVoiceRecordButton.classList.toggle("is-recording", memoryVoiceRecording);
+  memoryVoiceRecordButton.setAttribute("aria-pressed", memoryVoiceRecording ? "true" : "false");
+  memoryVoiceRecordLabel.textContent = memoryVoiceRecording
+    ? "停止录音"
+    : hasClip ? "重录" : "语音作答";
+  memoryVoiceTimer.hidden = !memoryVoiceRecording;
+  memoryVoicePreview.hidden = !hasClip;
+  if (hasClip) {
+    const url = memoryVoiceBlobUrl || memoryVoiceClip.url || "";
+    if (url && memoryVoicePlayer.getAttribute("src") !== url) {
+      memoryVoicePlayer.src = url;
+    }
+    const sizeKb = Math.max(1, Math.round((memoryVoiceClip.size || 0) / 1024));
+    memoryVoicePreviewMeta.textContent = `${formatMemoryVoiceTime(memoryVoiceClip.durationMs)} · ${sizeKb} KB`;
+    memoryVoiceRetranscribeButton.disabled = busy;
+    memoryVoiceDiscardButton.disabled = false;
+  } else if (memoryVoicePlayer) {
+    // 换卡/提交后别留着上一段录音在后台继续缓冲
+    memoryVoicePlayer.pause();
+    memoryVoicePlayer.removeAttribute("src");
+    memoryVoicePlayer.load();
+  }
+  if (memoryAnswerSubmitButton) {
+    memoryAnswerSubmitButton.disabled = busy || memoryJudgeState === "judging";
+  }
+}
+
+// 收掉本地录音状态。discardRemote 为真时连笔记库里的文件一起删——
+// 没被任何作答引用过的录音留在盘上就是垃圾，删了还可以重录。
+function releaseMemoryVoiceClip(options = {}) {
+  const clip = memoryVoiceClip;
+  memoryVoiceClip = null;
+  if (memoryVoiceBlobUrl) {
+    URL.revokeObjectURL(memoryVoiceBlobUrl);
+    memoryVoiceBlobUrl = "";
+  }
+  if (clip && options.discardRemote) {
+    window.noticeNote
+      ?.deleteMemoryVoice?.({ id: clip.id })
+      .catch((error) => console.error("删除录音失败:", error));
+  }
+  setMemoryVoiceStatus("");
+  renderMemoryVoiceUi();
+}
+
+// 切卡时把上一张的录音收干净：录音不能跨卡提交，留着只会挂错卡片。
+function resetMemoryVoiceForCard(cardId) {
+  if (memoryVoiceCardId === cardId) {
+    return;
+  }
+  if (memoryVoiceRecording) {
+    stopMemoryVoiceRecording();
+  }
+  memoryVoiceCardId = cardId;
+  if (memoryVoiceClip) {
+    releaseMemoryVoiceClip({ discardRemote: true });
+  }
+  setMemoryVoiceStatus("");
+  renderMemoryVoiceUi();
+}
+
+function pickMemoryVoiceMimeType() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return "";
+  }
+  for (const candidate of MEMORY_VOICE_MIME_CANDIDATES) {
+    if (MediaRecorder.isTypeSupported(candidate)) {
+      return candidate;
+    }
+  }
+  return "";
+}
+
+function tickMemoryVoiceTimer() {
+  if (!memoryVoiceRecording) {
+    return;
+  }
+  const elapsed = Date.now() - memoryVoiceStartedAt;
+  if (memoryVoiceTimer) {
+    memoryVoiceTimer.textContent = `${formatMemoryVoiceTime(Math.min(elapsed, MEMORY_VOICE_MAX_MS))} / 5:00`;
+  }
+  if (elapsed >= MEMORY_VOICE_MAX_MS) {
+    stopMemoryVoiceRecording();
+    setMemoryVoiceStatus("到 5 分钟上限了，已自动停止", "warn");
+  }
+}
+
+async function startMemoryVoiceRecording() {
+  if (memoryVoiceRecording) {
+    stopMemoryVoiceRecording();
+    return;
+  }
+  if (memoryVoiceTranscribing) {
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    setMemoryVoiceStatus("这个环境不支持录音", "warn");
+    return;
+  }
+  const card = getMemoryCardById(memoryCurrentCardId);
+  if (!card) {
+    return;
+  }
+  memoryVoiceCardId = card.id;
+  try {
+    memoryVoiceStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    });
+  } catch (error) {
+    console.error("打开麦克风失败:", error);
+    const name = String(error?.name || "");
+    if (name === "NotAllowedError" || name === "SecurityError") {
+      setMemoryVoiceStatus("麦克风被拦下了，去系统设置里允许这个应用用麦克风", "warn");
+    } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+      setMemoryVoiceStatus("没找到麦克风设备", "warn");
+    } else {
+      setMemoryVoiceStatus(`打不开麦克风：${error?.message || name || "未知错误"}`, "warn");
+    }
+    return;
+  }
+  if (memoryVoiceClip) {
+    releaseMemoryVoiceClip({ discardRemote: true });
+  }
+
+  const mimeType = pickMemoryVoiceMimeType();
+  // 32kbps 对语音够用：5 分钟大约 1.2MB，转写也不需要更高保真。
+  const options = { audioBitsPerSecond: 32000 };
+  if (mimeType) {
+    options.mimeType = mimeType;
+  }
+  let recorder = null;
+  try {
+    recorder = new MediaRecorder(memoryVoiceStream, options);
+  } catch (error) {
+    console.error("创建录音器失败:", error);
+    memoryVoiceStream.getTracks().forEach((track) => track.stop());
+    memoryVoiceStream = null;
+    setMemoryVoiceStatus("这台机器的录音编码不可用", "warn");
+    return;
+  }
+
+  memoryVoiceChunks = [];
+  memoryVoiceRecorder = recorder;
+  recorder.addEventListener("dataavailable", (event) => {
+    if (event.data && event.data.size > 0) {
+      memoryVoiceChunks.push(event.data);
+    }
+  });
+  recorder.addEventListener("stop", () => {
+    finalizeMemoryVoiceRecording();
+  });
+  memoryVoiceStartedAt = Date.now();
+  memoryVoiceRecording = true;
+  recorder.start(1000);
+  tickMemoryVoiceTimer();
+  memoryVoiceTickTimer = window.setInterval(tickMemoryVoiceTimer, 250);
+  setMemoryVoiceStatus("正在录音，说完点一下停止", "rec");
+  renderMemoryVoiceUi();
+}
+
+function stopMemoryVoiceRecording() {
+  if (!memoryVoiceRecorder || !memoryVoiceRecording) {
+    return;
+  }
+  memoryVoiceRecording = false;
+  if (memoryVoiceTickTimer) {
+    window.clearInterval(memoryVoiceTickTimer);
+    memoryVoiceTickTimer = null;
+  }
+  try {
+    if (memoryVoiceRecorder.state !== "inactive") {
+      memoryVoiceRecorder.stop();
+    }
+  } catch (error) {
+    console.error("停止录音失败:", error);
+  }
+  // 轨道要显式关掉：不关的话系统麦克风指示灯会一直亮着。
+  memoryVoiceStream?.getTracks?.().forEach((track) => track.stop());
+  memoryVoiceStream = null;
+  renderMemoryVoiceUi();
+}
+
+async function finalizeMemoryVoiceRecording() {
+  const recorder = memoryVoiceRecorder;
+  const chunks = memoryVoiceChunks;
+  const startedAt = memoryVoiceStartedAt;
+  const cardId = memoryVoiceCardId;
+  memoryVoiceRecorder = null;
+  memoryVoiceChunks = [];
+  const mimeType = (recorder?.mimeType || chunks[0]?.type || "audio/webm");
+  const blob = new Blob(chunks, { type: mimeType });
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  // 小于 2KB 基本是「按了就开始说话之前就停了」，转出来也是空的。
+  if (!blob.size || blob.size < 2048) {
+    setMemoryVoiceStatus("这次几乎没录到声音，再来一次", "warn");
+    renderMemoryVoiceUi();
+    return;
+  }
+  setMemoryVoiceStatus("正在保存录音…", "busy");
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const saved = await window.noticeNote.saveMemoryVoice({
+      cardId,
+      mimeType: blob.type || mimeType,
+      durationMs,
+      bytes
+    });
+    if (memoryVoiceBlobUrl) {
+      URL.revokeObjectURL(memoryVoiceBlobUrl);
+    }
+    memoryVoiceBlobUrl = URL.createObjectURL(blob);
+    memoryVoiceClip = {
+      id: saved.id,
+      url: saved.url || "",
+      mimeType: saved.mimeType,
+      durationMs: saved.durationMs,
+      size: saved.size
+    };
+    renderMemoryVoiceUi();
+    setMemoryVoiceStatus("录音已存进笔记库，正在转成文字…", "busy");
+    await transcribeMemoryVoiceClip("auto");
+  } catch (error) {
+    console.error("保存录音失败:", error);
+    setMemoryVoiceStatus(
+      String(error?.message || "保存录音失败").replace(/^Error invoking remote method '[^']+':\s*/, ""),
+      "warn"
+    );
+    renderMemoryVoiceUi();
+  }
+}
+
+async function transcribeMemoryVoiceClip(reason) {
+  const clip = memoryVoiceClip;
+  if (!clip || memoryVoiceTranscribing) {
+    return;
+  }
+  if (!window.noticeNote?.transcribeMemoryVoice) {
+    return;
+  }
+  memoryVoiceTranscribing = true;
+  if (reason === "manual") {
+    setMemoryVoiceStatus("正在重新转写…", "busy");
+  }
+  renderMemoryVoiceUi();
+  try {
+    const result = await window.noticeNote.transcribeMemoryVoice({ id: clip.id });
+    const text = String(result?.text || "").trim();
+    if (!text) {
+      setMemoryVoiceStatus("没转出文字，可以手写补充，或者再点一次「重新转写」", "warn");
+      return;
+    }
+    if (memoryAnswerInput) {
+      // 已经写过字的往后面接：不覆盖用户敲进去的内容。
+      const current = memoryAnswerInput.value.trim();
+      memoryAnswerInput.value = current ? `${current} ${text}` : text;
+      memoryAnswerInput.dispatchEvent(new Event("input", { bubbles: true }));
+      syncMemoryAnswerInputHeight();
+      memoryAnswerInput.focus({ preventScroll: true });
+    }
+    setMemoryVoiceStatus("已经转成文字，改完再提交", "ok");
+  } catch (error) {
+    console.error("转写失败:", error);
+    setMemoryVoiceStatus(
+      String(error?.message || "转写失败").replace(/^Error invoking remote method '[^']+':\s*/, ""),
+      "warn"
+    );
+  } finally {
+    memoryVoiceTranscribing = false;
+    renderMemoryVoiceUi();
+  }
+}
+
 // 判定结果条：档位 + 一句理由 + 改判 / 下一张。判定失败时同一条位置换成告警，
 // 因为那一轮答案已经翻开、输入框收了，提示只能落在这里。
 function renderMemoryJudgeResultBar() {
@@ -737,6 +1067,9 @@ function renderMemoryJudgeResultBar() {
     memoryJudgeBadge.textContent = "";
     memoryJudgeBadge.dataset.rating = "";
     memoryJudgeReason.textContent = "";
+    memoryJudgeRetryButton.hidden = false;
+    memoryJudgeRetryButton.disabled = false;
+    memoryJudgeRetryButton.textContent = "重新回答";
     memoryJudgeOverrideButton.hidden = false;
     memoryJudgeNextButton.hidden = false;
     memoryJudgeResultBar.classList.remove("is-error");
@@ -760,6 +1093,10 @@ function renderMemoryJudgeResultBar() {
     : (memoryJudgeError || result.reason || "");
   // 改判已经把四档铺开了，就不再显示「改判」按钮；失败时没有档位可改。
   memoryJudgeOverrideButton.hidden = memoryJudgeState === "override" || failed;
+  // 重新回答只在已判完、还没进入改判时给：失败时本来就没落调度，没什么可撤销的。
+  memoryJudgeRetryButton.hidden = memoryJudgeState === "override" || failed;
+  memoryJudgeRetryButton.disabled = memoryJudgeRetrying;
+  memoryJudgeRetryButton.textContent = memoryJudgeRetrying ? "撤销中…" : "重新回答";
   // 失败时还没落调度，必须先选一档，不能直接跳过。
   memoryJudgeNextButton.hidden = failed;
   memoryJudgeResultBar.classList.toggle("is-override", memoryJudgeState === "override");
@@ -1101,10 +1438,25 @@ function renderMemoryAnswerHistory(card) {
       edited.textContent = "已改判";
       head.append(edited);
     }
+    if (entry.audio) {
+      const voice = document.createElement("span");
+      voice.className = "memory-history-voice";
+      voice.textContent = "语音";
+      head.append(voice);
+    }
 
     const text = document.createElement("p");
     text.className = "memory-history-text";
     text.textContent = entry.answer || "（空回答）";
+
+    // 录音回听：历史里的音频文件在笔记库内，走 file:// 直接播，不经主进程。
+    const audio = entry.audio?.url ? document.createElement("audio") : null;
+    if (audio) {
+      audio.className = "memory-history-audio";
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = entry.audio.url;
+    }
 
     const reason = document.createElement("p");
     reason.className = "memory-history-reason";
@@ -1135,7 +1487,18 @@ function renderMemoryAnswerHistory(card) {
       item.classList.add("is-compared");
     }
 
-    item.append(head, text, reason, actions);
+    item.append(head, text);
+    if (audio) {
+      item.append(audio);
+    }
+    // 手机端录的音只同步了元信息，文件在手机里——说清楚，别装作能播。
+    if (entry.audio && !entry.audio.url) {
+      const voiceHint = document.createElement("span");
+      voiceHint.className = "memory-history-voice-hint";
+      voiceHint.textContent = "录音在手机端，这里只能看转写文字";
+      item.append(voiceHint);
+    }
+    item.append(reason, actions);
     memoryAnswerHistoryList.append(item);
   }
 }
@@ -1374,13 +1737,22 @@ async function submitMemoryAnswer() {
     memoryAnswerInput?.focus();
     return;
   }
+  // 录音要先等停止动作落地（MediaRecorder.stop 是异步的），否则拿不到 audioId。
+  if (memoryVoiceRecording) {
+    window.showToast?.("先点一下停止录音", "warning");
+    return;
+  }
   const cardId = card.id;
   memoryAnswerDraft = answer;
   memoryJudgeState = "judging";
   memoryJudgeError = "";
   renderMemoryStudyPanel();
   try {
-    const result = await window.noticeNote.judgeMemoryAnswer({ cardId, answer });
+    const result = await window.noticeNote.judgeMemoryAnswer({
+      cardId,
+      answer,
+      audioId: memoryVoiceClip?.id || ""
+    });
     applyMemorySnapshot(result.snapshot);
     // 把原文一起带上：历史还没拉回来时右栏先有内容，翻面不会先空一下。
     memoryJudgeResult = { ...result.judgment, cardId, answer };
@@ -1392,6 +1764,8 @@ async function submitMemoryAnswer() {
     memoryCompareEntryId = null;
     memoryAnswerDraft = "";
     memoryAnswerDraftCardId = null;
+    // 录音已经跟着这次作答写进历史了：本地状态收掉，但别删文件。
+    releaseMemoryVoiceClip({ discardRemote: false });
     if (memoryCurrentCardId === cardId) {
       renderMemoryView();
       loadMemoryAnswersForCard(cardId);
@@ -1403,6 +1777,8 @@ async function submitMemoryAnswer() {
     memoryJudgeState = "error";
     memoryJudgeError = String(error?.message || "判定失败").replace(/^Error invoking remote method '[^']+':\s*/, "");
     memoryRevealed = true;
+    // 判定没成功，这段录音就没挂到任何记录上，连着文件一起收掉。
+    releaseMemoryVoiceClip({ discardRemote: true });
     renderMemoryView();
     window.showErrorToast?.(error, "AI 判定失败，可以手动选一档");
   }
@@ -1435,6 +1811,46 @@ async function applyMemoryJudgeOverride(rating) {
   } catch (error) {
     console.error("改判失败:", error);
     window.showErrorToast?.(error, "改判失败");
+  }
+}
+
+// 重新回答：对这次作答不满意时，撤销刚判完的这一轮——卡片回到评分前、这条作答记录删掉，
+// 答案重新收起，光标送回作答框重答一遍。主进程按评分前快照还原，间隔不会叠两次。
+async function retryMemoryAnswer() {
+  const card = getMemoryCardById(memoryCurrentCardId);
+  if (!card || memoryJudgeRetrying || memoryJudgeState !== "result") {
+    return;
+  }
+  const cardId = card.id;
+  memoryJudgeRetrying = true;
+  renderMemoryJudgeResultBar();
+  try {
+    const response = await window.noticeNote.rollbackMemoryJudge({ cardId });
+    applyMemorySnapshot(response.snapshot);
+    if (memoryCurrentCardId === cardId) {
+      resetMemoryJudgeState();
+      memoryJudgeReasonExpanded = false;
+      memoryRevealed = false;
+      memoryAnswerDraft = "";
+      memoryAnswerDraftCardId = null;
+      memoryCompareEntryId = null;
+      memoryAnswersExpanded = false;
+      memoryAnswers = [];
+      memoryAnswersCardId = null;
+      renderNoteList();
+      renderMemoryView();
+      focusMemoryAnswerInput();
+      loadMemoryAnswersForCard(cardId);
+      window.showToast?.("已撤销这次判定，重新作答");
+    }
+  } catch (error) {
+    console.error("重新回答失败:", error);
+    window.showErrorToast?.(error, "撤销失败，请重试");
+  } finally {
+    memoryJudgeRetrying = false;
+    if (memoryCurrentCardId === cardId && memoryJudgeState === "result") {
+      renderMemoryJudgeResultBar();
+    }
   }
 }
 
@@ -1740,9 +2156,161 @@ function startMemoryStudyFromSidebar() {
   selectMemoryCard(firstId);
 }
 
-// 侧边栏「记忆」列表：先显示今天的队列，再显示其余卡片。
+// 侧边栏「记忆」列表：按「今日待学 / 稍后复习 / 新卡」分组。
 // 由 sidebar.js 的 renderNoteList 分发进来，元素每次重建，不保留旧监听。
 // 到点刷新会直接调这里重画，滚动位置得留住，否则正翻到下面的列表被拽回顶部。
+
+// 折叠状态：卡片多了以后最要紧的是一眼看到今天学什么，所以「稍后复习 / 新卡」
+// 默认收起，展开与否记进 localStorage，下次打开保持上次的选择。
+const MEMORY_SIDEBAR_COLLAPSED_KEY = "notice-note:memory-sidebar-collapsed";
+const MEMORY_SIDEBAR_DEFAULT_COLLAPSED = ["later", "new"];
+
+function loadMemorySidebarCollapsed() {
+  try {
+    const raw = localStorage.getItem(MEMORY_SIDEBAR_COLLAPSED_KEY);
+    if (raw === null) {
+      return new Set(MEMORY_SIDEBAR_DEFAULT_COLLAPSED);
+    }
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed : MEMORY_SIDEBAR_DEFAULT_COLLAPSED);
+  } catch (error) {
+    return new Set(MEMORY_SIDEBAR_DEFAULT_COLLAPSED);
+  }
+}
+
+const memorySidebarCollapsed = loadMemorySidebarCollapsed();
+
+function saveMemorySidebarCollapsed() {
+  try {
+    localStorage.setItem(
+      MEMORY_SIDEBAR_COLLAPSED_KEY,
+      JSON.stringify([...memorySidebarCollapsed])
+    );
+  } catch (error) {
+    // localStorage 不可用时只在本次会话里记住
+  }
+}
+
+function toggleMemorySidebarSection(key) {
+  if (memorySidebarCollapsed.has(key)) {
+    memorySidebarCollapsed.delete(key);
+  } else {
+    memorySidebarCollapsed.add(key);
+  }
+  saveMemorySidebarCollapsed();
+  renderMemorySidebar();
+}
+
+// 记忆视图的搜索沿用顶部同一个搜索框，关键词从 sidebar.js 取，口径保持一致。
+function memorySidebarKeyword() {
+  return typeof getNoteSearchKeyword === "function" ? getNoteSearchKeyword() : "";
+}
+
+function memorySidebarMatchesKeyword(card, keyword) {
+  if (!keyword) {
+    return true;
+  }
+  const text = [card.front, card.back, card.mnemonic, ...(card.types || [])]
+    .filter(Boolean)
+    .join("\n")
+    .toLocaleLowerCase("zh-CN");
+  return text.includes(keyword);
+}
+
+// 单张卡：标题最多两行（长题干不再被截成半句），下面一行是状态 + 类型 + 右对齐到期文案。
+function createMemorySidebarItem(card, showType) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "memory-sidebar-item";
+  item.dataset.memoryCardId = card.id;
+  if (card.id === memoryCurrentCardId) {
+    item.classList.add("is-active");
+  }
+
+  const front = document.createElement("span");
+  front.className = "memory-sidebar-item-title";
+  front.textContent = card.front || "（空白正面）";
+  front.title = card.front || "";
+
+  const sub = document.createElement("span");
+  sub.className = "memory-sidebar-item-sub";
+
+  const state = document.createElement("span");
+  state.className = "memory-sidebar-state";
+  state.dataset.state = card.state || "new";
+  state.textContent = memoryStateText(card);
+  sub.append(state);
+
+  const typeText = showType ? (card.types || []).join(" / ") : "";
+  if (typeText) {
+    const type = document.createElement("span");
+    type.className = "memory-sidebar-item-type";
+    type.textContent = typeText;
+    type.title = typeText;
+    sub.append(type);
+  }
+
+  const meta = document.createElement("span");
+  meta.className = "memory-sidebar-item-meta";
+  meta.textContent = memorySidebarMetaText(card);
+  if (isMemorySidebarGapDue(card)) {
+    meta.classList.add("is-due");
+  }
+  sub.append(meta);
+
+  item.append(front, sub);
+  item.addEventListener("click", () => {
+    memoryViewMode = "study";
+    selectMemoryCard(card.id);
+  });
+  return item;
+}
+
+function createMemorySidebarSection(key, label, ids, cardsById, showType, collapsible = true) {
+  const collapsed = collapsible && memorySidebarCollapsed.has(key);
+  const section = document.createElement("section");
+  section.className = "memory-sidebar-section";
+  section.dataset.memorySection = key;
+
+  const head = document.createElement(collapsible ? "button" : "div");
+  head.className = "memory-sidebar-section-head";
+  if (collapsible) {
+    head.type = "button";
+    head.setAttribute("aria-expanded", String(!collapsed));
+    head.title = `${collapsed ? "展开" : "收起"}${label}`;
+    head.addEventListener("click", () => toggleMemorySidebarSection(key));
+  } else {
+    head.classList.add("is-static");
+  }
+
+  if (collapsible) {
+    const caret = document.createElement("span");
+    caret.className = "memory-sidebar-section-caret";
+    caret.setAttribute("aria-hidden", "true");
+    caret.textContent = "▸";
+    head.append(caret);
+  }
+  const labelEl = document.createElement("span");
+  labelEl.className = "memory-sidebar-section-label";
+  labelEl.textContent = label;
+  const count = document.createElement("span");
+  count.className = "memory-sidebar-section-count";
+  count.textContent = String(ids.length);
+  head.append(labelEl, count);
+
+  const group = document.createElement("div");
+  group.className = "memory-sidebar-section-list";
+  group.hidden = collapsed;
+  for (const id of ids) {
+    const card = cardsById.get(id);
+    if (card) {
+      group.append(createMemorySidebarItem(card, showType));
+    }
+  }
+  section.append(head, group);
+  return section;
+}
+
 function renderMemorySidebar() {
   if (!noteList) {
     return;
@@ -1788,39 +2356,65 @@ function renderMemorySidebar() {
   startButton.addEventListener("click", startMemoryStudyFromSidebar);
 
   noteList.append(header, startButton);
+  if (queueCount === 0 && (stats.total ?? 0) > 0) {
+    const hint = document.createElement("p");
+    hint.className = "memory-sidebar-hint";
+    hint.textContent = "今天的待学队列清空了";
+    noteList.append(hint);
+  }
+
+  const cardsById = new Map((memorySnapshot.cards || []).map((card) => [card.id, card]));
+  const queueIds = getMemoryQueueIds().filter((id) => cardsById.has(id));
+  const queueSet = new Set(queueIds);
+  // 稍后复习按到期时间从近到远排，下一次要面对的永远在最上面
+  const scheduledIds = (memorySnapshot.queue?.scheduled || [])
+    .filter((id) => cardsById.has(id) && !queueSet.has(id))
+    .sort((a, b) => String(cardsById.get(a).dueAt || "").localeCompare(String(cardsById.get(b).dueAt || "")));
+  const placed = new Set([...queueIds, ...scheduledIds]);
+  const newIds = [...cardsById.keys()].filter((id) => !placed.has(id));
+  // 类型筛选下每张卡的类型都一样，重复写反而吵；搜索时保留类型，方便看命中在哪
+  const showType = !memoryTypeFilter;
 
   const list = document.createElement("div");
   list.className = "memory-sidebar-list";
-  const queueIds = getMemoryQueueIds();
-  const queueSet = new Set(queueIds);
-  const restIds = memorySnapshot.cards
-    .filter((card) => !queueSet.has(card.id))
-    .map((card) => card.id);
 
-  for (const id of [...queueIds, ...restIds]) {
-    const card = getMemoryCardById(id);
-    if (!card) {
+  const keyword = memorySidebarKeyword();
+  if (keyword) {
+    const orderedIds = [...new Set([...queueIds, ...scheduledIds, ...cardsById.keys()])];
+    const matchedIds = orderedIds.filter((id) => memorySidebarMatchesKeyword(cardsById.get(id), keyword));
+    if (matchedIds.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "memory-sidebar-empty";
+      empty.textContent = "没有找到匹配的卡片";
+      list.append(empty);
+    } else {
+      list.append(
+        createMemorySidebarSection("search", "搜索结果", matchedIds, cardsById, showType, false)
+      );
+    }
+    noteList.append(list);
+    noteList.scrollTop = keepScrollTop;
+    return;
+  }
+
+  const sections = [
+    { key: "today", label: "今日待学", ids: queueIds },
+    { key: "later", label: "稍后复习", ids: scheduledIds },
+    { key: "new", label: "新卡", ids: newIds }
+  ];
+  let renderedSections = 0;
+  for (const section of sections) {
+    if (section.ids.length === 0) {
       continue;
     }
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "memory-sidebar-item";
-    item.dataset.memoryCardId = card.id;
-    if (card.id === memoryCurrentCardId) {
-      item.classList.add("is-active");
-    }
-    const front = document.createElement("span");
-    front.className = "memory-sidebar-item-title";
-    front.textContent = card.front || "（空白正面）";
-    const meta = document.createElement("span");
-    meta.className = "memory-sidebar-item-meta";
-    meta.textContent = memorySidebarMetaText(card);
-    item.append(front, meta);
-    item.addEventListener("click", () => {
-      memoryViewMode = "study";
-      selectMemoryCard(card.id);
-    });
-    list.append(item);
+    list.append(createMemorySidebarSection(section.key, section.label, section.ids, cardsById, showType));
+    renderedSections += 1;
+  }
+  if (renderedSections === 0) {
+    const empty = document.createElement("p");
+    empty.className = "memory-sidebar-empty";
+    empty.textContent = "还没有记忆卡";
+    list.append(empty);
   }
   noteList.append(list);
   noteList.scrollTop = keepScrollTop;
@@ -2103,7 +2697,18 @@ function bindMemoryCardEvents() {
   });
   memoryRevealButton?.addEventListener("click", revealMemoryAnswer);
   memoryAnswerSubmitButton?.addEventListener("click", submitMemoryAnswer);
+  // 语音作答：按一下开始，再按一下停止；停止后自动落盘并转写。
+  memoryVoiceRecordButton?.addEventListener("click", () => {
+    startMemoryVoiceRecording();
+  });
+  memoryVoiceRetranscribeButton?.addEventListener("click", () => {
+    transcribeMemoryVoiceClip("manual");
+  });
+  memoryVoiceDiscardButton?.addEventListener("click", () => {
+    releaseMemoryVoiceClip({ discardRemote: true });
+  });
   memoryJudgeNextButton?.addEventListener("click", goToNextMemoryCard);
+  memoryJudgeRetryButton?.addEventListener("click", retryMemoryAnswer);
   memoryJudgeOverrideButton?.addEventListener("click", openMemoryJudgeOverride);
   memoryAnswerHistoryToggle?.addEventListener("click", toggleMemoryAnswerHistory);
   // 列表倒序（最新在前）：‹ 往前翻是更早的一次，› 往后翻是更晚的一次。

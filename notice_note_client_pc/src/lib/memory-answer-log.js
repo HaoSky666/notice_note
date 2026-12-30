@@ -14,8 +14,12 @@ const ANSWER_TEXT_MAX_LENGTH = 4000;
 // 但完全不留会让「这次比上次好在哪」失去参照。
 const ANSWER_KEEP_PER_CARD = 200;
 
-const ANSWER_KINDS = ['text', 'voice'];
 const ANSWER_SOURCES = ['ai', 'manual'];
+
+// 语音作答：录音文件落在 .memory_card/voice/ 下，条目里只存引用。
+// 只留 id / 文件名 / 时长 / 大小，够界面显示「0:07 · 播放」和清理孤儿文件，
+// 不存绝对路径：笔记库换盘、换机之后路径就失效了，相对文件名不会。
+const ANSWER_AUDIO_FILE_NAME_MAX_LENGTH = 160;
 
 function toText(value, limit = 0) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -35,6 +39,28 @@ function normalizeTimestamp(value, fallback) {
   return fallback;
 }
 
+// 录音引用归一化。缺 id 或文件名的引用没法回放也没法清理，直接丢掉——
+// 留着只会让条目显示一个点了没反应的播放按钮。
+function normalizeAnswerAudio(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return null;
+  }
+  const id = typeof input.id === 'string' ? input.id.trim() : '';
+  const fileName = typeof input.fileName === 'string' ? input.fileName.trim() : '';
+  if (!id || !fileName) {
+    return null;
+  }
+  const durationMs = Number.isFinite(input.durationMs) ? Math.max(0, Math.round(input.durationMs)) : 0;
+  const size = Number.isFinite(input.size) ? Math.max(0, Math.round(input.size)) : 0;
+  return {
+    id,
+    fileName: fileName.slice(0, ANSWER_AUDIO_FILE_NAME_MAX_LENGTH),
+    mimeType: toText(input.mimeType, 80),
+    durationMs,
+    size
+  };
+}
+
 // 单条历史归一化。缺 id / cardId / rating 的一律丢弃：
 // 这种条目既不能展示也不能删，留着只会让计数虚高。
 function normalizeAnswerEntry(input, ratingValidator, now) {
@@ -48,14 +74,19 @@ function normalizeAnswerEntry(input, ratingValidator, now) {
     return null;
   }
   const fallbackTime = new Date(now).toISOString();
+  const audio = normalizeAnswerAudio(input.audio);
   return {
     id,
     cardId,
-    kind: ANSWER_KINDS.includes(input.kind) ? input.kind : 'text',
+    // 带录音的条目一律算语音作答：界面靠这一档显示「语音」标记，
+    // 不依赖渲染层自己再判断有没有 audio。录音引用不成立时退回文字，
+    // 否则历史里会出现一条「标着语音、却点不出声音」的记录。
+    kind: audio ? 'voice' : 'text',
     answer: toText(input.answer, ANSWER_TEXT_MAX_LENGTH),
     rating,
     reason: toText(input.reason, 200),
     source: ANSWER_SOURCES.includes(input.source) ? input.source : 'ai',
+    audio,
     // 改判过的条目留痕，界面上可以标一下，也方便回头评估模型的判断质量。
     edited: input.edited === true,
     createdAt: normalizeTimestamp(input.createdAt, fallbackTime)
@@ -112,14 +143,18 @@ function trimCardAnswers(entries, cardId, keep = ANSWER_KEEP_PER_CARD) {
 
 function appendAnswerEntry(log, input, now = Date.now()) {
   const base = log && Array.isArray(log.entries) ? log : { version: ANSWER_LOG_VERSION, entries: [] };
+  const audio = normalizeAnswerAudio(input.audio);
   const entry = {
     id: input.id || '',
     cardId: input.cardId || '',
-    kind: input.kind === 'voice' ? 'voice' : 'text',
+    // 带录音才算语音作答。录音引用不成立时退回文字，
+    // 跟 normalizeAnswerEntry 的口径保持一致：同一条记录不能内存里和重载后各说一套。
+    kind: audio ? 'voice' : 'text',
     answer: toText(input.answer, ANSWER_TEXT_MAX_LENGTH),
     rating: input.rating,
     reason: toText(input.reason, 200),
     source: input.source === 'manual' ? 'manual' : 'ai',
+    audio,
     edited: input.edited === true,
     createdAt: normalizeTimestamp(input.createdAt, new Date(now).toISOString())
   };
@@ -179,6 +214,8 @@ module.exports = {
   ANSWER_LOG_VERSION,
   ANSWER_TEXT_MAX_LENGTH,
   ANSWER_KEEP_PER_CARD,
+  ANSWER_AUDIO_FILE_NAME_MAX_LENGTH,
+  normalizeAnswerAudio,
   normalizeAnswerLog,
   buildAnswerLog,
   appendAnswerEntry,

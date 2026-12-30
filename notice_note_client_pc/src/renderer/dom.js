@@ -54,12 +54,22 @@ const aiJudgeApiKeyInput = document.querySelector("#aiJudgeApiKeyInput");
 const testAiJudgeButton = document.querySelector("#testAiJudgeButton");
 const saveAiJudgeButton = document.querySelector("#saveAiJudgeButton");
 const aiJudgeStatus = document.querySelector("#aiJudgeStatus");
+// 设置里的语音识别配置（留空即继承上面的判定配置）
+const voiceAsrEndpointInput = document.querySelector("#voiceAsrEndpointInput");
+const voiceAsrModelInput = document.querySelector("#voiceAsrModelInput");
+const voiceAsrKeyInput = document.querySelector("#voiceAsrKeyInput");
+const testVoiceAsrButton = document.querySelector("#testVoiceAsrButton");
+const saveVoiceAsrButton = document.querySelector("#saveVoiceAsrButton");
+const voiceAsrStatus = document.querySelector("#voiceAsrStatus");
 // 设置里的局域网同步
 const syncEnabledInput = document.querySelector("#syncEnabledInput");
 const syncStatusText = document.querySelector("#syncStatusText");
 const syncPairCodeDisplay = document.querySelector("#syncPairCodeDisplay");
 const createSyncPairCodeButton = document.querySelector("#createSyncPairCodeButton");
 const syncDeviceList = document.querySelector("#syncDeviceList");
+// 设置里的文字大小（界面缩放）
+const settingsZoomOptions = document.querySelector("#settingsZoomOptions");
+const settingsZoomValue = document.querySelector("#settingsZoomValue");
 const chooseStorageButton = document.querySelector("#chooseStorageButton");
 const resetStorageButton = document.querySelector("#resetStorageButton");
 const newMenuDropdown = document.querySelector("#newMenuDropdown");
@@ -170,12 +180,23 @@ const memoryAnswerZone = document.querySelector("#memoryAnswerZone");
 const memoryAnswerInput = document.querySelector("#memoryAnswerInput");
 const memoryAnswerHint = document.querySelector("#memoryAnswerHint");
 const memoryAnswerSubmitButton = document.querySelector("#memoryAnswerSubmitButton");
+// 语音作答：录音按钮、计时、状态、录音预览（播放 / 重新转写 / 放弃）
+const memoryVoiceRecordButton = document.querySelector("#memoryVoiceRecordButton");
+const memoryVoiceRecordLabel = document.querySelector("#memoryVoiceRecordLabel");
+const memoryVoiceTimer = document.querySelector("#memoryVoiceTimer");
+const memoryVoiceStatus = document.querySelector("#memoryVoiceStatus");
+const memoryVoicePreview = document.querySelector("#memoryVoicePreview");
+const memoryVoicePlayer = document.querySelector("#memoryVoicePlayer");
+const memoryVoicePreviewMeta = document.querySelector("#memoryVoicePreviewMeta");
+const memoryVoiceRetranscribeButton = document.querySelector("#memoryVoiceRetranscribeButton");
+const memoryVoiceDiscardButton = document.querySelector("#memoryVoiceDiscardButton");
 // 注意与 state 里的 memoryJudgeResult 区分：那个是数据，这个是结果条元素。
 const memoryJudgeResultBar = document.querySelector("#memoryJudgeResult");
 const memoryJudgeBadge = document.querySelector("#memoryJudgeBadge");
 const memoryJudgeReason = document.querySelector("#memoryJudgeReason");
 // 判定理由默认两行截断，长理由给个展开开关（见 styles.css 的 .memory-judge-reason）
 const memoryJudgeReasonToggle = document.querySelector("#memoryJudgeReasonToggle");
+const memoryJudgeRetryButton = document.querySelector("#memoryJudgeRetryButton");
 const memoryJudgeOverrideButton = document.querySelector("#memoryJudgeOverrideButton");
 const memoryJudgeNextButton = document.querySelector("#memoryJudgeNextButton");
 // 背面审阅：模型认为卡片答案有误/不全时，给一版可替换的完整答案。

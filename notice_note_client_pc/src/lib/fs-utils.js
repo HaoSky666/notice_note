@@ -89,19 +89,26 @@ async function atomicWriteJson(targetPath, value) {
   });
 }
 
+// 记事本一类编辑器保存 UTF-8 时会带 BOM，JSON.parse 见到 \uFEFF 直接抛错，
+// 结果整份配置被当成损坏、回退默认值——用户填的 key 和地址就这么白填了，
+// 而且只在下次启动才发作。先剥掉再解析。
+function parseJsonText(raw) {
+  return JSON.parse(raw.replace(/^\uFEFF/, ''));
+}
+
 async function readJsonWithBackup(targetPath, fallbackValue) {
   const backupPath = `${targetPath}.bak`;
   let primaryError = null;
 
   try {
-    return JSON.parse(await fs.readFile(targetPath, 'utf8'));
+    return parseJsonText(await fs.readFile(targetPath, 'utf8'));
   } catch (error) {
     primaryError = error;
   }
 
   try {
     const backupRaw = await fs.readFile(backupPath, 'utf8');
-    const parsed = JSON.parse(backupRaw);
+    const parsed = parseJsonText(backupRaw);
     await atomicWriteFile(targetPath, backupRaw, { encoding: 'utf8' });
     console.warn('已从备份恢复损坏或缺失的 JSON 文件:', targetPath);
     return parsed;

@@ -4763,6 +4763,70 @@ body[data-theme] .cm-blur-reveal:hover {
   font-size: 11px;
 }
 
+/* ---------- 设置：文字大小（界面缩放） ---------- */
+.settings-zoom-card .settings-storage-heading {
+  align-items: center;
+}
+
+.settings-zoom-value {
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--theme-accent, var(--nn-accent)) 32%, transparent);
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--theme-accent-soft, var(--nn-accent-soft));
+  color: var(--theme-accent, var(--nn-accent));
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-zoom-options {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-zoom-option {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-width: 0;
+  border: 1px solid var(--theme-border, var(--nn-line-300));
+  border-radius: 9px;
+  padding: 8px 4px;
+  background: var(--theme-surface-soft, var(--nn-surface-soft));
+  color: var(--theme-text, var(--nn-ink-700));
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.settings-zoom-option small {
+  color: var(--theme-muted, var(--nn-ink-350));
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-zoom-option:hover {
+  border-color: var(--theme-accent, var(--nn-accent));
+  background: var(--theme-accent-soft, var(--nn-accent-soft));
+}
+
+.settings-zoom-option.is-active {
+  border-color: var(--theme-accent, var(--nn-accent));
+  background: var(--theme-accent-soft, var(--nn-accent-soft));
+  color: var(--theme-accent, var(--nn-accent));
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--theme-accent, var(--nn-accent));
+}
+
+.settings-zoom-option.is-active small {
+  color: inherit;
+  opacity: 0.85;
+}
+
 /* ---------- 设置：记忆卡 AI 判定 ---------- */
 .settings-ai-grid {
   display: grid;
@@ -6945,6 +7009,7 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
      不铺满视口，避免只剩一行字的大片空白。
    ============================================================ */
 .memory-view,
+.sidebar[data-view-mode="memory"] .note-list-toolbar,
 .memory-sidebar-header,
 .memory-sidebar-list,
 /* 快速建卡弹框挂在 body 下、不在 .memory-view 里，令牌在这里一起注入 */
@@ -7892,6 +7957,126 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   gap: 12px;
 }
 
+/* 语音作答：录音按钮 + 计时 + 状态一行，录音预览另起一行。 */
+.memory-voice-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.memory-voice-record {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--mv-border);
+  background: var(--mv-soft);
+  color: var(--mv-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.memory-voice-record:hover:not(:disabled) {
+  border-color: var(--mv-accent);
+}
+
+.memory-voice-record:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.memory-voice-record.is-recording {
+  border-color: var(--mv-danger);
+  background: color-mix(in srgb, var(--mv-danger) 12%, transparent);
+  color: var(--mv-danger);
+}
+
+.memory-voice-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.memory-voice-record.is-recording .memory-voice-dot {
+  animation: memory-voice-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes memory-voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
+.memory-voice-timer {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mv-danger);
+}
+
+.memory-voice-timer[hidden] {
+  display: none;
+}
+
+.memory-voice-status {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--mv-muted);
+}
+
+.memory-voice-status[data-tone="rec"] {
+  color: var(--mv-danger);
+}
+
+.memory-voice-status[data-tone="busy"] {
+  color: var(--mv-muted);
+}
+
+.memory-voice-status[data-tone="ok"] {
+  color: var(--mv-accent);
+}
+
+.memory-voice-status[data-tone="warn"] {
+  color: var(--nn-warn-rust);
+}
+
+.memory-voice-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--mv-border);
+  border-radius: 8px;
+  background: var(--mv-soft);
+}
+
+.memory-voice-preview[hidden] {
+  display: none;
+}
+
+.memory-voice-audio {
+  height: 32px;
+  flex: 1 1 260px;
+  min-width: 200px;
+}
+
+.memory-voice-preview-meta {
+  font-size: 11.5px;
+  color: var(--mv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .memory-answer-hint {
   min-width: 0;
   font-size: 11.5px;
@@ -8236,6 +8421,30 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   word-break: break-word;
 }
 
+/* 「语音」标记与回听条：和「已改判」同一行，别让它抢作答原文的位置。 */
+.memory-history-voice {
+  padding: 0 4px;
+  border: 1px solid var(--mv-border);
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--mv-accent);
+}
+
+.memory-history-audio {
+  display: block;
+  width: 100%;
+  height: 30px;
+  margin-top: 6px;
+}
+
+/* 手机端录的音，文件不在这台机器上：只能提示，不能播。 */
+.memory-history-voice-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--mv-muted);
+}
+
 .memory-history-reason {
   margin: 3px 0 0;
   font-size: 11.5px;
@@ -8577,6 +8786,27 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   color: var(--mv-muted);
 }
 
+/* 记忆视图的搜索框也跟着 --mv-* 走，深色主题上才不会亮出一块白底 */
+.sidebar[data-view-mode="memory"] .note-list-search input {
+  border-color: var(--mv-border);
+  background: var(--mv-surface);
+  color: var(--mv-text);
+}
+
+.sidebar[data-view-mode="memory"] .note-list-search input::placeholder {
+  color: var(--mv-muted);
+}
+
+.sidebar[data-view-mode="memory"] .note-list-search input:focus {
+  border-color: var(--mv-accent);
+  background: var(--mv-surface);
+  box-shadow: 0 0 0 3px var(--mv-accent-soft);
+}
+
+.sidebar[data-view-mode="memory"] .note-list-search svg {
+  color: var(--mv-muted);
+}
+
 /* ---------- 侧边栏记忆列表 ---------- */
 .memory-sidebar-header {
   display: flex;
@@ -8595,7 +8825,7 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--theme-text, var(--nn-ink-700));
+  color: var(--mv-text, var(--theme-text, var(--nn-ink-700)));
 }
 
 .memory-sidebar-header span {
@@ -8610,59 +8840,199 @@ body[data-theme="nte_eloi"] .workspace-tab.is-active {
   font-size: 13px;
 }
 
+.memory-sidebar-hint {
+  margin: -2px 0 8px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-500)));
+}
+
 .memory-sidebar-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+/* 分组：今日待学 / 稍后复习 / 新卡。卡片多了靠分组和默认折叠压住列表长度 */
+.memory-sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.memory-sidebar-section + .memory-sidebar-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mv-border, var(--theme-border, var(--nn-line-200)));
+}
+
+.memory-sidebar-section-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-500)));
+  text-align: left;
+  cursor: pointer;
+}
+
+.memory-sidebar-section-head:hover {
+  background: var(--mv-soft, var(--theme-surface-soft, transparent));
+  color: var(--mv-text, var(--theme-text, var(--nn-ink-800)));
+}
+
+.memory-sidebar-section-head.is-static,
+.memory-sidebar-section-head.is-static:hover {
+  background: transparent;
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-500)));
+  cursor: default;
+}
+
+.memory-sidebar-section-caret {
+  flex: 0 0 10px;
+  font-size: 9px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.memory-sidebar-section-head[aria-expanded="true"] .memory-sidebar-section-caret {
+  transform: rotate(90deg);
+}
+
+.memory-sidebar-section-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.03em;
+}
+
+.memory-sidebar-section-count {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-sidebar-section-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.memory-sidebar-section-list[hidden] {
+  display: none;
+}
+
 .memory-sidebar-item {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+  align-items: stretch;
+  gap: 3px;
   width: 100%;
-  padding: 8px 9px;
+  padding: 7px 9px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
 }
 
 .memory-sidebar-item:hover {
-  background: var(--theme-accent-soft, rgba(0, 0, 0, 0.04));
+  background: var(--mv-soft, var(--theme-surface-soft, rgba(0, 0, 0, 0.04)));
 }
 
 .memory-sidebar-item.is-active {
   /* 悬停态是纯底色，选中态再加一圈内描边：两者不再长得一样，
      点完能一眼看出高亮跟着卡面走了 */
-  background: var(--mv-accent-soft);
-  box-shadow: inset 0 0 0 1px var(--mv-accent);
+  background: var(--mv-accent-soft, var(--theme-accent-soft, rgba(0, 0, 0, 0.05)));
+  box-shadow: inset 0 0 0 1px var(--mv-accent, var(--theme-accent, var(--nn-accent)));
 }
 
 .memory-sidebar-item-title {
-  max-width: 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--mv-text, var(--theme-text, var(--nn-ink-800)));
+  overflow-wrap: anywhere;
+}
+
+.memory-sidebar-item-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+/* 状态用一个小圆点 + 文字：新卡空心、学习中实心强调、复习实心弱化 */
+.memory-sidebar-state {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-450)));
+}
+
+.memory-sidebar-state::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.memory-sidebar-state[data-state="new"]::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.memory-sidebar-state[data-state="learning"],
+.memory-sidebar-state[data-state="relearning"] {
+  color: var(--mv-accent, var(--theme-accent, var(--nn-accent)));
+}
+
+.memory-sidebar-item-type {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
-  color: var(--theme-text, var(--nn-ink-800));
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-450)));
 }
 
 .memory-sidebar-item-meta {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-450)));
   white-space: nowrap;
-  font-size: 11px;
-  color: var(--theme-muted, var(--nn-ink-450));
+}
+
+.memory-sidebar-item-meta.is-due {
+  color: var(--mv-accent, var(--theme-accent, var(--nn-accent)));
+  font-weight: 700;
 }
 
 .memory-sidebar-empty {
   padding: 16px 8px;
   font-size: 12px;
-  color: var(--theme-muted, var(--nn-ink-450));
+  color: var(--mv-muted, var(--theme-muted, var(--nn-ink-450)));
   text-align: center;
 }
 

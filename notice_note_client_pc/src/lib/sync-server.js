@@ -5,7 +5,8 @@
 // 职责边界：
 //   1. 只负责「搬运」——清单、笔记正文、附件字节流、手机回传的复习状态。
 //   2. 不知道笔记/卡片长什么样，全部通过注入的回调取，方便单测和复用。
-//   3. 鉴权只有一层：配对码换 token，之后所有请求校验 token。
+//   3. 鉴权只有一层：配对码换 token，之后所有请求校验 token。配对码有有效期，
+//      连续输错会触发退避，避免同网段设备慢慢试出 6 位码。
 //
 // 不做什么：不做公网暴露、不做 TLS、不做多用户。它假设运行在家庭局域网里，
 // 同网段的其他设备拿不到 token 就进不来。
@@ -26,6 +27,26 @@ const PAIR_CODE_LENGTH = 6;
 
 // 手机回传的只有记忆卡状态和作答记录，正常几百 KB；给 8MB 上限防误传大文件。
 const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
+
+// 配对码连续输错的退避：10 分钟窗口内错满 5 次锁 1 分钟，之后每次翻倍，封顶 10 分钟。
+// 正常用户手滑 1-2 次完全不受影响，扫网段的暴力尝试会被迅速拖住。
+const PAIR_FAILURE_LIMIT = 5;
+const PAIR_FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const PAIR_LOCKOUT_BASE_MS = 60 * 1000;
+const PAIR_LOCKOUT_MAX_MS = 10 * 60 * 1000;
+
+// 只有「没有 Origin」（原生 HTTP / curl）和下面这几个来源才回 CORS 头。
+// 'null' 是 file:// 页面在 Chromium 里的 Origin 值，渲染层排查接口时要用；
+// 'https://localhost' 是 Capacitor Android WebView 里 App 页面的默认 Origin，
+// 手机端同步请求走 WebView fetch，漏了它 GET 会缺 ACAO、POST 预检也过不了，
+// 表现就是手机端只报 Failed to fetch。'http://localhost' 兼容旧版 androidScheme。
+const ALLOWED_CORS_ORIGINS = new Set([
+  'null',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:47821',
+  'http://127.0.0.1:47821'
+]);
 
 const MIME_BY_EXTENSION = {
   '.png': 'image/png',
@@ -181,17 +202,24 @@ function readJsonBody(req, limit = MAX_JSON_BODY_BYTES) {
   });
 }
 
-function sendJson(res, status, payload) {
+// 只对白名单 Origin 回显，且不允许 credentialed 请求——本服务不带 cookie，也不需要。
+// 返回 null 表示这个 Origin 不该拿到 CORS 头，浏览器会自动拦下它的响应。
+function resolveCorsOrigin(req) {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !ALLOWED_CORS_ORIGINS.has(origin)) {
+    return null;
+  }
+  return origin;
+}
+
+function sendJson(res, status, payload, extraHeaders) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
     'Cache-Control': 'no-store',
-    // 手机端用 CapacitorHttp 走原生层其实不需要 CORS，
-    // 但留着便于在浏览器里直接调接口排查问题。
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range',
-    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+    'X-Content-Type-Options': 'nosniff',
+    ...(extraHeaders || {})
   });
   res.end(body);
 }
@@ -209,6 +237,7 @@ function sendJson(res, status, payload) {
  * @param {(relPath: string) => string|null} options.resolveAsset 把相对路径解析成绝对路径，越界返回 null
  * @param {(payload: object) => Promise<object>} options.applyMerge 合并手机回传的状态
  * @param {() => string} [options.getServerName]
+ * @param {() => number} [options.now] 取当前时间（测试用，便于验证配对退避）
  */
 function createSyncServer(options) {
   const {
@@ -220,7 +249,8 @@ function createSyncServer(options) {
     getNotesContent,
     resolveAsset,
     applyMerge,
-    getServerName = () => 'Notice Note'
+    getServerName = () => 'Notice Note',
+    now = () => Date.now()
   } = options || {};
 
   for (const [name, fn] of Object.entries({
@@ -239,17 +269,36 @@ function createSyncServer(options) {
 
   let server = null;
   let listeningPort = 0;
+  // 配对失败时间戳（毫秒）与锁定截止时间；进程重启即清空，不落盘。
+  let pairFailures = [];
+  let pairLockedUntil = 0;
+
+  function registerPairFailure() {
+    const time = now();
+    pairFailures = pairFailures.filter((item) => time - item < PAIR_FAILURE_WINDOW_MS);
+    pairFailures.push(time);
+    if (pairFailures.length >= PAIR_FAILURE_LIMIT) {
+      const exponent = Math.min(pairFailures.length - PAIR_FAILURE_LIMIT, 4);
+      pairLockedUntil = time + Math.min(PAIR_LOCKOUT_BASE_MS * (2 ** exponent), PAIR_LOCKOUT_MAX_MS);
+    }
+  }
 
   async function handleRequest(req, res) {
     const url = new URL(req.url || '/', 'http://localhost');
+    const corsOrigin = resolveCorsOrigin(req);
+    if (corsOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
 
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range',
-        'Access-Control-Max-Age': '600'
-      });
+      const headers = { Vary: 'Origin' };
+      if (corsOrigin) {
+        headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+        headers['Access-Control-Allow-Headers'] = 'Authorization, Content-Type, Range';
+        headers['Access-Control-Max-Age'] = '600';
+      }
+      res.writeHead(204, headers);
       res.end();
       return;
     }
@@ -266,6 +315,16 @@ function createSyncServer(options) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/pair') {
+      // 先看退避，锁定期间连解析 body 都不做，直接让调用方等。
+      const lockedForMs = pairLockedUntil - now();
+      if (lockedForMs > 0) {
+        const retryAfter = Math.max(1, Math.ceil(lockedForMs / 1000));
+        req.resume();
+        sendJson(res, 429, {
+          error: `配对码输错次数过多，请 ${retryAfter} 秒后再试`
+        }, { 'Retry-After': String(retryAfter) });
+        return;
+      }
       let body;
       try {
         body = await readJsonBody(req);
@@ -275,10 +334,18 @@ function createSyncServer(options) {
       }
       const input = String(body?.code || '').trim().toUpperCase();
       const expected = String(getPairCode() || '').toUpperCase();
-      if (!input || !expected || input !== expected) {
+      if (!expected) {
+        // 配对码过期或还没生成：这不算「猜错」，不进入退避计数。
+        sendJson(res, 403, { error: '电脑上还没有可用的配对码，请先在电脑上重新生成' });
+        return;
+      }
+      if (!input || input !== expected) {
+        registerPairFailure();
         sendJson(res, 401, { error: '配对码不正确' });
         return;
       }
+      pairFailures = [];
+      pairLockedUntil = 0;
       const token = createSyncToken();
       const device = String(body?.device || '').trim().slice(0, 60) || '手机';
       await addToken(token, device);
@@ -330,7 +397,7 @@ function createSyncServer(options) {
       if (req.headers.range && !range) {
         res.writeHead(416, {
           'Content-Range': `bytes */${stats.size}`,
-          'Access-Control-Allow-Origin': '*'
+          'X-Content-Type-Options': 'nosniff'
         });
         res.end();
         return;
@@ -343,7 +410,7 @@ function createSyncServer(options) {
           'Content-Length': end - start + 1,
           'Content-Range': `bytes ${start}-${end}/${stats.size}`,
           'Accept-Ranges': 'bytes',
-          'Access-Control-Allow-Origin': '*'
+          'X-Content-Type-Options': 'nosniff'
         });
         const stream = fs.createReadStream(absolutePath, { start, end });
         stream.on('error', () => res.destroy());
@@ -355,7 +422,7 @@ function createSyncServer(options) {
         'Content-Type': mimeType,
         'Content-Length': stats.size,
         'Accept-Ranges': 'bytes',
-        'Access-Control-Allow-Origin': '*'
+        'X-Content-Type-Options': 'nosniff'
       });
       const stream = fs.createReadStream(absolutePath);
       stream.on('error', () => res.destroy());
@@ -440,6 +507,9 @@ module.exports = {
   SYNC_SERVER_PORT,
   PAIR_CODE_ALPHABET,
   PAIR_CODE_LENGTH,
+  PAIR_FAILURE_LIMIT,
+  PAIR_LOCKOUT_BASE_MS,
+  ALLOWED_CORS_ORIGINS,
   createPairCode,
   createSyncToken,
   parseRange,
@@ -447,5 +517,6 @@ module.exports = {
   extractBearerToken,
   isAuthorized,
   getMimeType,
+  resolveCorsOrigin,
   createSyncServer
 };

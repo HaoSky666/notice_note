@@ -43,7 +43,7 @@ module.exports = function registerFoldersIpc(ctx) {
       target = target.parentId ? ctx.folders.find((item) => item.id === target.parentId) : null;
     }
     if ((folder.parentId || null) === normalizedTargetFolderId) {
-      return folder;
+      return ctx.sanitizeFolderForClient(folder);
     }
 
     const oldPath = ctx.getFolderPath(folderId);
@@ -97,6 +97,6 @@ module.exports = function registerFoldersIpc(ctx) {
     ctx.sendNotesChanged();
     ctx.sendFoldersChanged();
     ctx.sendPdfFilesChanged();
-    return ctx.folders.find((item) => item.id === folderId) || folder;
+    return ctx.sanitizeFolderForClient(ctx.folders.find((item) => item.id === folderId) || folder);
   });
 };

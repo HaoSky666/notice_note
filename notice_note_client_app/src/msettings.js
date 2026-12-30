@@ -12,7 +12,14 @@ const msetAiBaseUrlInput = document.querySelector('#msetAiBaseUrlInput');
 const msetAiModelInput = document.querySelector('#msetAiModelInput');
 const msetAiKeyInput = document.querySelector('#msetAiKeyInput');
 const msetAiSaveButton = document.querySelector('#msetAiSaveButton');
+const msetAiTestButton = document.querySelector('#msetAiTestButton');
 const msetAiStatus = document.querySelector('#msetAiStatus');
+const msetAsrBaseUrlInput = document.querySelector('#msetAsrBaseUrlInput');
+const msetAsrModelInput = document.querySelector('#msetAsrModelInput');
+const msetAsrKeyInput = document.querySelector('#msetAsrKeyInput');
+const msetAsrSaveButton = document.querySelector('#msetAsrSaveButton');
+const msetAsrTestButton = document.querySelector('#msetAsrTestButton');
+const msetAsrStatus = document.querySelector('#msetAsrStatus');
 const msetThemeList = document.querySelector('#msetThemeList');
 const closeMsettingsButton = document.querySelector('#closeMsettingsButton');
 const syncProgress = document.querySelector('#syncProgress');
@@ -56,9 +63,27 @@ function msetRender() {
     msetAiKeyInput.value = cfg.apiKey;
   }
   if (msetAiStatus) {
+    // 顺带把 Key 位数报出来：手机端 Key 只存本机不同步，出鉴权错时先看这里是不是空/长度不对。
     msetAiStatus.textContent = NoticeNoteAiJudge.isAiJudgeConfigured(cfg)
-      ? 'AI 判定已配置，作答后自动判档；失败时退回手动。'
+      ? `AI 判定已配置（${cfg.model}，Key 已保存 ${cfg.apiKey.length} 位）。点「测试判定」可当场验证通道。`
       : '未配置 AI：复习时手动四档评分。Key 只保存在手机本机。';
+  }
+
+  // 语音识别的框只显示「用户自己填过的那部分」，空着就是继承判定配置。
+  const asr = NoticeNoteStore.getAsrConfig();
+  if (msetAsrBaseUrlInput && !msetAsrBaseUrlInput.value) {
+    msetAsrBaseUrlInput.value = asr.endpoint;
+  }
+  if (msetAsrModelInput && !msetAsrModelInput.value) {
+    msetAsrModelInput.value = asr.model;
+  }
+  if (msetAsrKeyInput && !msetAsrKeyInput.value) {
+    msetAsrKeyInput.value = asr.apiKey;
+  }
+  if (msetAsrStatus) {
+    msetAsrStatus.textContent = asr.configured
+      ? `语音识别已配置：${asr.model}`
+      : '未配置语音识别：录音会存下来，转文字需要先填识别服务。';
   }
 }
 
@@ -177,17 +202,124 @@ msetSyncButton?.addEventListener('click', () => {
   msetRunSync();
 });
 
-msetAiSaveButton?.addEventListener('click', () => {
-  const cfg = NoticeNoteStore.saveAiConfig({
+function msetReadAiInput() {
+  return {
     enabled: msetAiEnabledInput?.checked !== false,
     baseUrl: msetAiBaseUrlInput?.value || '',
     model: msetAiModelInput?.value || '',
     apiKey: msetAiKeyInput?.value || ''
-  });
+  };
+}
+
+// 保存 AI 配置并把输入框回写成清洗后的 Key：粘贴带进来的换行/全角字符在手机上会让
+// Authorization 头失效，网关只报「Authentication parameter not received」，先在这里拦掉。
+// 返回 { cfg, cleaned }；Key 里有非法字符时不落盘并返回 null，同时在状态行说明原因。
+function msetPersistAiInput() {
+  const input = msetReadAiInput();
+  const bad = NoticeNoteAiJudge.findInvalidApiKeyChar(input.apiKey);
+  if (bad) {
+    if (msetAiStatus) {
+      msetAiStatus.textContent = `Key 里第 ${bad.index + 1} 个字符「${bad.char}」不是合法 ASCII（多半是粘贴时混进了中文或全角字符），请重新复制 Key 再保存。`;
+    }
+    return null;
+  }
+  const cleanedKey = NoticeNoteAiJudge.sanitizeApiKey(input.apiKey);
+  const cleaned = cleanedKey !== input.apiKey;
+  const cfg = NoticeNoteStore.saveAiConfig({ ...input, apiKey: cleanedKey });
+  if (msetAiKeyInput) {
+    msetAiKeyInput.value = cfg.apiKey;
+  }
+  return { cfg, cleaned };
+}
+
+msetAiSaveButton?.addEventListener('click', () => {
+  const saved = msetPersistAiInput();
+  if (!saved) {
+    return;
+  }
   if (msetAiStatus) {
-    msetAiStatus.textContent = NoticeNoteAiJudge.isAiJudgeConfigured(cfg)
+    const base = NoticeNoteAiJudge.isAiJudgeConfigured(saved.cfg)
       ? '已保存。AI 判定已启用。'
       : '已保存。配置不完整，复习时仍用手动评分。';
+    msetAiStatus.textContent = saved.cleaned
+      ? `${base}（已自动去掉 Key 里的空白/不可见字符）`
+      : base;
+  }
+});
+
+// 测试前先把框里的值存下来：用户刚改完 Key 直接点「测试」，不该测的还是旧配置。
+msetAiTestButton?.addEventListener('click', async () => {
+  const saved = msetPersistAiInput();
+  if (!saved) {
+    return;
+  }
+  if (!NoticeNoteAiJudge.isAiJudgeConfigured(saved.cfg)) {
+    if (msetAiStatus) {
+      msetAiStatus.textContent = 'API 地址、模型、Key 要填全才能测试（Key 现在是空的）。';
+    }
+    return;
+  }
+  if (msetAiStatus) {
+    msetAiStatus.textContent = `正在测试判定（Key 长度 ${saved.cfg.apiKey.length} 位）…`;
+  }
+  if (msetAiTestButton) {
+    msetAiTestButton.disabled = true;
+  }
+  try {
+    const result = await memTestAiConfig();
+    if (msetAiStatus) {
+      msetAiStatus.textContent = result.message;
+    }
+  } finally {
+    if (msetAiTestButton) {
+      msetAiTestButton.disabled = false;
+    }
+  }
+});
+
+function msetReadAsrInput() {
+  return {
+    endpoint: msetAsrBaseUrlInput?.value || '',
+    model: msetAsrModelInput?.value || '',
+    apiKey: msetAsrKeyInput?.value || ''
+  };
+}
+
+msetAsrSaveButton?.addEventListener('click', () => {
+  const cfg = NoticeNoteStore.saveAsrConfig(msetReadAsrInput());
+  if (msetAsrStatus) {
+    msetAsrStatus.textContent = cfg.configured
+      ? `已保存。录音转文字走 ${cfg.model}。`
+      : '已保存。识别服务不完整：录音会存下来，但不会自动转文字。';
+  }
+});
+
+// 测试前先把框里的值存下来：用户刚填完点「测试」，不该因为没先点保存而测旧的。
+msetAsrTestButton?.addEventListener('click', async () => {
+  const cfg = NoticeNoteStore.saveAsrConfig(msetReadAsrInput());
+  if (!cfg.configured) {
+    if (msetAsrStatus) {
+      msetAsrStatus.textContent = '识别地址、模型、Key 要填全（或者先把上面的 AI 判定配好）';
+    }
+    return;
+  }
+  if (msetAsrStatus) {
+    msetAsrStatus.textContent = '正在测试…';
+  }
+  if (msetAsrTestButton) {
+    msetAsrTestButton.disabled = true;
+  }
+  try {
+    const result = await memTestAsrConfig();
+    if (msetAsrStatus) {
+      msetAsrStatus.textContent = result.ok
+        ? `通道通了：${result.text ? `识别出「${result.text}」` : '探测音没有说话，返回空文本也算通'}`
+        : result.message;
+    }
+  } finally {
+    if (msetAsrTestButton) {
+      msetAsrTestButton.disabled = false;
+    }
   }
 });
 

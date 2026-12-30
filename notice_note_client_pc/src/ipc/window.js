@@ -4,6 +4,8 @@ module.exports = function registerWindowIpc(ctx) {
   const { ipcMain } = ctx;
 
   ipcMain.handle('window:titlebar-theme', (_event, payload) => ctx.applyTitleBarOverlay(payload));
+  // 界面文字大小：渲染层选档后让主进程调整 webContents 缩放倍数
+  ipcMain.handle('window:set-ui-zoom', (_event, factor) => ctx.setUiZoom(factor));
 
   // 原生 confirm/alert 是模态窗口，关掉之后 webContents 不会自己抢回系统焦点：
   // document.hasFocus() 一直是 false，CodeMirror 不认为编辑器聚焦、不画光标，

@@ -89,6 +89,8 @@ const appState = {
   memoryJudgeState: "idle",
   memoryJudgeResult: null,
   memoryJudgeError: "",
+  // 「重新回答」撤销中：防连点，也用来禁用按钮（撤销要落盘，不是瞬间完成）
+  memoryJudgeRetrying: false,
   // 判定理由默认两行截断（理由太长会把结果条撑成一段话），这里记展开状态。
   // 换卡、重新判定、判定失败都归零，别把上一张的展开状态带过来。
   memoryJudgeReasonExpanded: false,
@@ -100,7 +102,9 @@ const appState = {
   // 历史请求序号：快速切卡时丢弃后到的旧响应。
   memoryAnswersSeq: 0,
   // 设置弹窗里的 AI 判定配置（含 apiKey，只在主进程与设置页之间流转）。
-  aiJudgeSettings: null
+  aiJudgeSettings: null,
+  // 语音识别配置（endpoint/model/apiKey 留空即继承上面的判定配置）。
+  voiceSettings: null
 };
 
 const appStateConstants = {
@@ -112,6 +116,7 @@ const appStateConstants = {
   PDF_OUTLINE_MIN_WIDTH: 160,
   PDF_OUTLINE_MAX_WIDTH: 600,
   INTERFACE_THEME_KEY: "notice-note:interface-theme",
+  UI_ZOOM_KEY: "notice-note:ui-zoom",
   DRAFTS_PERSIST_KEY: "notice-note:drafts",
   WORKSPACE_TABS_PERSIST_KEY: "notice-note:workspace-tabs",
   ACTIVE_TAB_PERSIST_KEY: "notice-note:active-workspace-tab",

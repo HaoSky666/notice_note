@@ -3,8 +3,8 @@
 // 这里只做纯函数（配置归一化、prompt 构建、回复解析），网络请求留在调用方
 // （PC 主进程 / 手机端 sync 层），便于单测锁住 prompt 的判定标准和 JSON 解析的容错。
 //
-// 端点是 OpenAI Chat Completions 兼容协议。默认值对准百度千帆的 Token Plan
-// 个人版：baseURL 后面直接拼 /chat/completions。
+// 端点是 OpenAI Chat Completions 兼容协议。默认值对准中国移动移动云（cmecloud）
+// 的 CMT 网关：默认值本身已经写全 /chat/completions，buildJudgeEndpoint 不会再拼一次。
 //
 // UMD：Node 走 module.exports，浏览器挂 window.NoticeNoteAiJudge（手机端复用判据）。
 (function (root, factory) {
@@ -16,8 +16,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const AI_JUDGE_DEFAULT_BASE_URL = 'https://qianfan.baidubce.com/v2/tokenplan/personal';
-  const AI_JUDGE_DEFAULT_MODEL = 'deepseek-v4.1-flash';
+  const AI_JUDGE_DEFAULT_BASE_URL = 'https://moma.cmecloud.cn/cmt/v1/chat/completions';
+  const AI_JUDGE_DEFAULT_MODEL = 'DeepSeek-V4.1-Flash';
   const AI_JUDGE_TIMEOUT_MS = 25000;
   const AI_JUDGE_MIN_TIMEOUT_MS = 5000;
   const AI_JUDGE_MAX_TIMEOUT_MS = 120000;
@@ -86,8 +86,8 @@
     apiKey: '',
     model: AI_JUDGE_DEFAULT_MODEL,
     timeoutMs: AI_JUDGE_TIMEOUT_MS,
-    // 千帆的 deepseek 系列默认开推理，reasoning_tokens 会吃掉 max_tokens 导致
-    // content 为空。关掉后单次判定从 4-6 秒降到 1-3 秒，输出也更稳。
+    // 移动云的 DeepSeek 默认开推理，reasoning_tokens 会吃掉 max_tokens 导致
+    // content 为空。关掉后单次判定从 2-6 秒降到 0.2-1 秒，输出也更稳。
     disableThinking: true
   };
 
@@ -99,7 +99,41 @@
     return text.slice(0, limit);
   }
 
-  // baseURL 归一化：去掉尾斜杠，但保留用户写的路径（千帆的 tokenplan 前缀就在路径里）。
+  // API Key 只可能是可见 ASCII。粘贴时带进来的换行、空格、零宽字符在 PC 上未必出事，
+  // 但在 Android 原生 HTTP（HttpURLConnection）里会让 Authorization 头被判非法甚至整条丢掉，
+  // 网关只回一句「Authentication parameter not received in Header」，根本看不出是 Key 的问题。
+  // 统一在这里清掉空白与不可见字符，两端读到的都是干净的一串；Key 里的斜杠等可见字符原样保留。
+  function sanitizeApiKey(value) {
+    if (typeof value !== 'string') {
+      return '';
+    }
+    return value.replace(/[\s\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\ufeff]/g, '');
+  }
+
+  // 清洗后仍不是可见 ASCII（中文、全角标点、emoji…），说明复制 Key 时混进了别的字符。
+  // 返回第一个坏字符的位置，交给设置页提示用户重新复制；没问题返回 null。
+  function findInvalidApiKeyChar(value) {
+    const match = /[^\x21-\x7e]/.exec(sanitizeApiKey(value));
+    return match ? { index: match.index, char: match[0] } : null;
+  }
+
+  // 把鉴权失败的网关原话翻译成能直接动手的提示；认不出来返回空串，由调用方回退到原话。
+  function explainAiJudgeAuthFailure(status, message) {
+    const text = typeof message === 'string' ? message : '';
+    if (/authentication parameter not received/i.test(text)) {
+      return '请求没带上 API Key（Key 为空，或粘贴的 Key 里混了不可见字符）。请到设置里重新粘贴 Key 并保存';
+    }
+    if (
+      status === 401 ||
+      status === 403 ||
+      /token expired|invalid_iam_token|unauthorized|token incorrect/i.test(text)
+    ) {
+      return `API Key 无效或已过期（HTTP ${status || 401}）。请在设置里换一把有效的 Key`;
+    }
+    return '';
+  }
+
+  // baseURL 归一化：去掉尾斜杠，但保留用户写的路径（移动云的 /cmt/v1 前缀就在路径里）。
   function normalizeBaseUrl(value) {
     const text = toText(value);
     if (!text) {
@@ -114,8 +148,7 @@
     return {
       enabled: source.enabled !== false,
       baseUrl: normalizeBaseUrl(source.baseUrl),
-      // key 不做 trim 以外的处理：形如 bce-v3/ALTAKSP-xxx/yyy 的斜杠是协议的一部分。
-      apiKey: typeof source.apiKey === 'string' ? source.apiKey.trim() : '',
+      apiKey: sanitizeApiKey(source.apiKey),
       model: toText(source.model, 120) || AI_JUDGE_DEFAULT_MODEL,
       timeoutMs: Number.isFinite(timeout)
         ? Math.min(AI_JUDGE_MAX_TIMEOUT_MS, Math.max(AI_JUDGE_MIN_TIMEOUT_MS, Math.round(timeout)))
@@ -408,6 +441,9 @@
     ANSWER_VERDICTS,
     RATING_LABELS,
     AiJudgeParseError,
+    sanitizeApiKey,
+    findInvalidApiKeyChar,
+    explainAiJudgeAuthFailure,
     normalizeAiJudgeConfig,
     isAiJudgeConfigured,
     buildJudgeEndpoint,

@@ -402,6 +402,12 @@ saveAiJudgeButton?.addEventListener("click", () => {
 testAiJudgeButton?.addEventListener("click", () => {
   testAiJudgeConnection().catch((error) => window.showErrorToast?.(error, "测试失败"));
 });
+saveVoiceAsrButton?.addEventListener("click", () => {
+  saveVoiceSettings().catch((error) => window.showErrorToast?.(error, "保存失败"));
+});
+testVoiceAsrButton?.addEventListener("click", () => {
+  testVoiceAsrConnection().catch((error) => window.showErrorToast?.(error, "测试失败"));
+});
 syncEnabledInput?.addEventListener("change", async () => {
   syncEnabledInput.disabled = true;
   try {
@@ -421,6 +427,14 @@ createSyncPairCodeButton?.addEventListener("click", async () => {
   } catch (error) {
     window.showErrorToast?.(error, "生成配对码失败");
   }
+});
+// 文字大小：点哪档就缩放并记住，不需要额外点保存
+settingsZoomOptions?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-zoom]");
+  if (!button) {
+    return;
+  }
+  applyUiZoom(Number(button.dataset.zoom));
 });
 // 手机配对成功 / 设备被移除时主进程会广播；设置弹窗开着就即时刷新
 window.noticeNote.onSyncChanged?.((status) => {
@@ -1155,6 +1169,7 @@ appConfirmDialog?.addEventListener("click", (event) => {
 });
 
 applyInterfaceTheme(getInterfaceTheme());
+applyUiZoom(getUiZoom());
 boot()
   .catch((error) => window.showErrorToast?.(error, "操作失败"))
   .finally(dismissBootScreen);

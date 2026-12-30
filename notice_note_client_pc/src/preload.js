@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('noticeNote', {
   ),
   // 标题栏是页面自绘的，窗口按钮覆盖层的颜色要跟着界面主题走
   setTitleBarTheme: (payload) => ipcRenderer.invoke('window:titlebar-theme', payload),
+  // 界面文字大小：主进程按倍数缩放整个页面（等价于浏览器缩放），保持所有 px 布局等比放大
+  setUiZoom: (factor) => ipcRenderer.invoke('window:set-ui-zoom', factor),
   // 原生 confirm/alert 关闭后窗口焦点丢了，渲染层自己抢不回来，只能让主进程把焦点还回来
   refocusWindow: () => ipcRenderer.send('window:refocus'),
   setReviewDate: (entry, reviewDate) => ipcRenderer.invoke('entries:set-review-date', entry, reviewDate),
@@ -64,11 +66,19 @@ contextBridge.exposeInMainWorld('noticeNote', {
   // AI 判定：提交作答文本，主进程判档并直接落盘调度
   judgeMemoryAnswer: (payload) => ipcRenderer.invoke('memory:judge', payload),
   rejudgeMemoryAnswer: (payload) => ipcRenderer.invoke('memory:rejudge', payload),
+  rollbackMemoryJudge: (payload) => ipcRenderer.invoke('memory:rollback', payload),
   listMemoryAnswers: (cardId) => ipcRenderer.invoke('memory:answers:list', cardId),
   deleteMemoryAnswer: (payload) => ipcRenderer.invoke('memory:answers:delete', payload),
   getAiJudgeSettings: () => ipcRenderer.invoke('memory:ai:get'),
   updateAiJudgeSettings: (settings) => ipcRenderer.invoke('memory:ai:update', settings),
   testAiJudge: () => ipcRenderer.invoke('memory:ai:test'),
+  // 语音作答：录音先落盘拿 audioId，再转写；提交作答时带上 audioId
+  saveMemoryVoice: (payload) => ipcRenderer.invoke('memory:voice:save', payload),
+  transcribeMemoryVoice: (payload) => ipcRenderer.invoke('memory:voice:transcribe', payload),
+  deleteMemoryVoice: (payload) => ipcRenderer.invoke('memory:voice:delete', payload),
+  getVoiceSettings: () => ipcRenderer.invoke('memory:voice:get'),
+  updateVoiceSettings: (settings) => ipcRenderer.invoke('memory:voice:update', settings),
+  testAsr: () => ipcRenderer.invoke('memory:voice:test'),
   // 局域网同步
   getSyncStatus: () => ipcRenderer.invoke('sync:get-status'),
   setSyncEnabled: (enabled) => ipcRenderer.invoke('sync:set-enabled', enabled),

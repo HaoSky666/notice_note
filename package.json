@@ -16,6 +16,7 @@
     "build:all": "npm run build:pc && npm run build:app",
     "lint": "node scripts/lint.js && eslint .",
     "lint:syntax": "node scripts/lint.js --syntax-only",
+    "check:libs": "node scripts/sync-mobile-libs.js --check",
     "test": "node --test tests/*.test.js"
   },
   "keywords": [

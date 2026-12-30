@@ -9,6 +9,7 @@ const path = require('node:path');
 const {
   PAIR_CODE_ALPHABET,
   PAIR_CODE_LENGTH,
+  PAIR_FAILURE_LIMIT,
   createPairCode,
   createSyncToken,
   parseRange,
@@ -16,6 +17,7 @@ const {
   extractBearerToken,
   isAuthorized,
   getMimeType,
+  resolveCorsOrigin,
   createSyncServer
 } = require('../notice_note_client_pc/src/lib/sync-server');
 
@@ -262,5 +264,104 @@ test('重复 start 不会起第二个监听，stop 之后端口释放', async ()
     // withServer 里已经 start 过，这里再 start 一次应该返回同一个端口
     const response = await fetch(`${base}/api/ping`);
     assert.equal(response.status, 200);
+  });
+});
+
+test('配对码连续输错会被限速，锁定期间连正确码也拿不到 token', async () => {
+  await withServer(async ({ base, tokens }) => {
+    const attempt = (code) => fetch(`${base}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, device: '测试机' })
+    });
+
+    // 阈值内的错误是普通 401，不该影响正常用户
+    for (let i = 0; i < PAIR_FAILURE_LIMIT; i += 1) {
+      assert.equal((await attempt('WRONG1')).status, 401);
+    }
+    assert.equal(tokens.length, 0);
+
+    // 达到阈值后进入退避：明确 429 + Retry-After，且正确答案同样被拒
+    const locked = await attempt('ABC234');
+    assert.equal(locked.status, 429);
+    assert.ok(Number(locked.headers.get('retry-after')) >= 1);
+    assert.equal(tokens.length, 0);
+  });
+});
+
+test('码已过期/未生成时回 403 而不是 401，且不进入失败计数', async () => {
+  await withServer(async ({ base }) => {
+    const attempt = () => fetch(`${base}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'ABC234', device: '测试机' })
+    });
+    // 连续 10 次都应该稳定是 403：这不是「猜错」，不该被限速
+    for (let i = 0; i < 10; i += 1) {
+      assert.equal((await attempt()).status, 403);
+    }
+  }, { getPairCode: () => '' });
+});
+
+test('CORS 只回显白名单 Origin，陌生网页拿不到跨域头', async () => {
+  await withServer(async ({ base }) => {
+    const trusted = await fetch(`${base}/api/ping`, {
+      headers: { Origin: 'http://localhost:47821' }
+    });
+    assert.equal(trusted.headers.get('access-control-allow-origin'), 'http://localhost:47821');
+
+    const stranger = await fetch(`${base}/api/ping`, {
+      headers: { Origin: 'https://evil.example' }
+    });
+    assert.equal(stranger.headers.get('access-control-allow-origin'), null);
+
+    const preflight = await fetch(`${base}/api/ping`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example' }
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), null);
+  });
+});
+
+test('Capacitor WebView 的 https://localhost 能拿到 CORS 头并通过 POST 预检', async () => {
+  await withServer(async ({ base }) => {
+    const ping = await fetch(`${base}/api/ping`, {
+      headers: { Origin: 'https://localhost' }
+    });
+    assert.equal(ping.headers.get('access-control-allow-origin'), 'https://localhost');
+
+    const preflight = await fetch(`${base}/api/pair`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://localhost',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type'
+      }
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://localhost');
+    assert.match(preflight.headers.get('access-control-allow-methods') || '', /POST/);
+    assert.match(preflight.headers.get('access-control-allow-headers') || '', /Content-Type/i);
+  });
+});
+
+test('resolveCorsOrigin：无 Origin / file:// / Capacitor 与本地调试来源放行', () => {
+  assert.equal(resolveCorsOrigin({ headers: {} }), null);
+  assert.equal(resolveCorsOrigin({ headers: { origin: 'null' } }), 'null');
+  assert.equal(resolveCorsOrigin({ headers: { origin: 'https://localhost' } }), 'https://localhost');
+  assert.equal(resolveCorsOrigin({ headers: { origin: 'http://localhost' } }), 'http://localhost');
+  assert.equal(resolveCorsOrigin({ headers: { origin: 'http://127.0.0.1:47821' } }), 'http://127.0.0.1:47821');
+  assert.equal(resolveCorsOrigin({ headers: { origin: 'https://evil.example' } }), null);
+});
+
+test('JSON 与附件响应带 nosniff，避免同网段被当作脚本执行', async () => {
+  await withServer(async ({ base, tokens }) => {
+    tokens.push('t'.repeat(48));
+    const auth = { Authorization: `Bearer ${'t'.repeat(48)}` };
+    const manifest = await fetch(`${base}/api/manifest`, { headers: auth });
+    assert.equal(manifest.headers.get('x-content-type-options'), 'nosniff');
+    const asset = await fetch(`${base}/api/asset?path=demo.bin`, { headers: auth });
+    assert.equal(asset.headers.get('x-content-type-options'), 'nosniff');
   });
 });

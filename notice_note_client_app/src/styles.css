@@ -1898,6 +1898,168 @@ body.is-keyboard-open .app-shell {
   flex-wrap: wrap;
 }
 
+/* ---- 语音作答 ---- */
+.mem-voice {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.mem-voice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mem-voice-label {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mem-voice-start,
+.mem-voice-stop,
+.mem-voice-again,
+.mem-voice-drop,
+.mem-voice-retry {
+  padding: 6px 14px;
+  border: 1px solid var(--muted-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* 开始/停止是这一段里唯一的主动作，给实底免得跟「不要这段」混淆 */
+.mem-voice-start,
+.mem-voice-stop {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.mem-voice-drop {
+  color: var(--muted);
+}
+
+.mem-voice-busy {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mem-voice-player {
+  display: grid;
+  gap: 4px;
+}
+
+.mem-voice-audio {
+  width: 100%;
+  height: 34px;
+}
+
+.mem-voice-note {
+  color: var(--muted-soft);
+  font-size: 11px;
+}
+
+.mem-voice-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-tint);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 评分之后的「本次作答录音」单独成块，别跟历史混在一起 */
+.mem-voice-replay {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--muted-soft);
+  border-radius: 12px;
+}
+
+/* ---- 作答历史 ---- */
+.mem-history {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.mem-history summary {
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.mem-history-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.mem-history-item {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.mem-history-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.mem-history-time {
+  color: var(--muted-soft);
+}
+
+.mem-history-rating {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mem-history-rating.mem-rate-again {
+  color: var(--warn-text);
+}
+
+.mem-history-rating.mem-rate-easy {
+  color: var(--success-text);
+}
+
+.mem-history-voice {
+  margin-left: auto;
+  padding: 0 7px;
+  border: 1px solid var(--muted-soft);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.mem-history-answer {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.mem-history-reason {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
 .mem-judging {
   margin: 0;
   font-size: 14px;
@@ -2152,6 +2314,13 @@ body.is-keyboard-open .app-shell {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+  line-height: 1.6;
+}
+
+.msettings-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted-soft);
   line-height: 1.6;
 }
 

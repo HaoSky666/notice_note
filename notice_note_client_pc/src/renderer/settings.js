@@ -2,6 +2,57 @@
 // 注意：本文件为经典脚本，顶层 const/let 处于页面全局词法环境，跨文件共享；请勿重复声明同名标识符。
 let syncStatus = null;
 
+// 文字大小范围与主进程的缩放区间保持一致（main.js UI_ZOOM_MIN / UI_ZOOM_MAX）。
+const UI_ZOOM_MIN = 0.8;
+const UI_ZOOM_MAX = 1.8;
+
+function normalizeUiZoom(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return 1;
+  }
+  const clamped = Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, numeric));
+  return Math.round(clamped * 100) / 100;
+}
+
+function getUiZoom() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(UI_ZOOM_KEY);
+  } catch {
+    // localStorage 不可用时退回标准大小
+  }
+  return normalizeUiZoom(saved === null || saved === "" ? 1 : saved);
+}
+
+function renderUiZoomSettings() {
+  if (!settingsZoomOptions) {
+    return;
+  }
+  const current = getUiZoom();
+  settingsZoomOptions.querySelectorAll("[data-zoom]").forEach((button) => {
+    const active = Math.abs(Number(button.dataset.zoom) - current) < 0.001;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  if (settingsZoomValue) {
+    settingsZoomValue.textContent = `${Math.round(current * 100)}%`;
+  }
+}
+
+// 选档即时生效：先存本地并刷 UI，再通知主进程调整页面缩放。
+function applyUiZoom(value) {
+  const next = normalizeUiZoom(value);
+  try {
+    localStorage.setItem(UI_ZOOM_KEY, String(next));
+  } catch {
+    // 存不了就只对本次会话生效
+  }
+  renderUiZoomSettings();
+  Promise.resolve(window.noticeNote?.setUiZoom?.(next)).catch(() => {});
+  return next;
+}
+
 function renderSyncSettings() {
   if (!syncEnabledInput) {
     return;
@@ -16,7 +67,13 @@ function renderSyncSettings() {
         : "未开启。开启后手机在同一 WiFi 下输入本机 IP 与配对码即可同步");
   }
   if (syncPairCodeDisplay) {
-    syncPairCodeDisplay.textContent = status.pairCode || "未生成";
+    // 过期后主进程不再返回旧码：这里把「没生成」和「过期了」区分开，用户知道该点哪个按钮。
+    const expired = !status.pairCode && Boolean(status.pairCodeExpiresAt);
+    syncPairCodeDisplay.textContent = status.pairCode || (expired ? "已过期，请重新生成" : "未生成");
+    const expiresAt = status.pairCode && status.pairCodeExpiresAt
+      ? String(status.pairCodeExpiresAt).slice(0, 16).replace("T", " ")
+      : "";
+    syncPairCodeDisplay.title = expiresAt ? `有效期至 ${expiresAt}` : "";
   }
   if (createSyncPairCodeButton) {
     createSyncPairCodeButton.disabled = !status.running;
@@ -145,10 +202,78 @@ async function testAiJudgeConnection() {
     testAiJudgeButton.disabled = false;
   }
 }
+function renderVoiceSettings() {
+  if (!voiceAsrEndpointInput) {
+    return;
+  }
+  const settings = voiceSettings || {};
+  voiceAsrEndpointInput.value = settings.endpoint || "";
+  voiceAsrModelInput.value = settings.model || "";
+  voiceAsrKeyInput.value = settings.apiKey || "";
+  if (voiceAsrStatus) {
+    voiceAsrStatus.textContent = "";
+  }
+}
+async function persistVoiceSettings() {
+  voiceSettings = await window.noticeNote.updateVoiceSettings({
+    endpoint: voiceAsrEndpointInput?.value.trim() || "",
+    model: voiceAsrModelInput?.value.trim() || "",
+    apiKey: voiceAsrKeyInput?.value.trim() || "",
+  });
+  return voiceSettings;
+}
+async function saveVoiceSettings() {
+  if (!saveVoiceAsrButton) {
+    return;
+  }
+  saveVoiceAsrButton.disabled = true;
+  try {
+    const saved = await persistVoiceSettings();
+    if (voiceAsrStatus) {
+      voiceAsrStatus.textContent = saved.configured
+        ? `已保存 · 识别用 ${saved.resolvedModel}`
+        : "已保存，但识别接口还缺地址或 Key，语音暂时只录音不转写";
+    }
+  } catch (error) {
+    if (voiceAsrStatus) {
+      voiceAsrStatus.textContent = `保存失败：${cleanSettingsError(error)}`;
+    }
+  } finally {
+    saveVoiceAsrButton.disabled = false;
+  }
+}
+async function testVoiceAsrConnection() {
+  if (!testVoiceAsrButton) {
+    return;
+  }
+  testVoiceAsrButton.disabled = true;
+  if (voiceAsrStatus) {
+    voiceAsrStatus.textContent = "正在测试识别接口...";
+  }
+  try {
+    // 和判定那边一样，先落盘再测，否则测的是上次保存的配置。
+    await persistVoiceSettings();
+    const result = await window.noticeNote.testAsr();
+    if (voiceAsrStatus) {
+      // 探测音是静音的：没转出文字也算通道正常，只有真连不上才报错。
+      voiceAsrStatus.textContent = result.text
+        ? `接口正常 · ${result.model} · 探测音转出「${result.text}」`
+        : `接口正常 · ${result.model}（探测音没有内容，转出空文本属正常）`;
+    }
+  } catch (error) {
+    if (voiceAsrStatus) {
+      voiceAsrStatus.textContent = `识别接口不通：${cleanSettingsError(error)}`;
+    }
+  } finally {
+    testVoiceAsrButton.disabled = false;
+  }
+}
 function renderSettings() {
   applyInterfaceTheme(getInterfaceTheme());
+  renderUiZoomSettings();
   renderStorageInfo();
   renderAiJudgeSettings();
+  renderVoiceSettings();
   renderSyncSettings();
 }
 async function openSettings() {
@@ -157,6 +282,7 @@ async function openSettings() {
   if (settingsDialog) settingsDialog.classList.remove("is-picker-view");
   appSettings = await window.noticeNote.getSettings();
   aiJudgeSettings = await window.noticeNote.getAiJudgeSettings();
+  voiceSettings = await window.noticeNote.getVoiceSettings();
   syncStatus = await window.noticeNote.getSyncStatus();
   renderSettings();
   settingsDialog.showModal();
